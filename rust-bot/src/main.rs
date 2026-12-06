@@ -138,6 +138,15 @@ impl EventHandler for Handler {
     }
 
     async fn guild_member_addition(&self, ctx: DiscordContext, member: Member) {
+        let permanent_ban_key = format!("{}:{}", member.guild_id.get(), member.user.id.get());
+        if self.state.community.record("permanent_bans", &permanent_ban_key).is_some() {
+            if let Err(error) = member.guild_id.ban_with_reason(&ctx.http, member.user.id, 0, "Permanent server ban").await {
+                warn!(%error, guild_id = member.guild_id.get(), user_id = member.user.id.get(), "Could not re-ban permanently banned member on join");
+            } else {
+                info!(guild_id = member.guild_id.get(), user_id = member.user.id.get(), "Re-banned permanently banned member on join");
+            }
+            return;
+        }
         if self.state.premium.is_banned(member.user.id.get()).await { return; }
         let guild_id = member.guild_id.get();
         if let Some(role_id) = self.state.community.autorole(guild_id) {
