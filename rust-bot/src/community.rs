@@ -302,6 +302,7 @@ pub fn commands() -> Vec<CreateCommand> {
         ("ticket", "Open a private support ticket"),
         ("ticket-panel", "Post a support ticket panel"),
         ("ticket-close", "Close the ticket channel"),
+        ("ban", "Permanently ban a member from this server"),
         ("purge", "Delete recent messages from this channel"),
         ("set-log", "Set the bot DM log channel (developer only)"),
     ].into_iter().map(|(name, description)| {
@@ -309,6 +310,9 @@ pub fn commands() -> Vec<CreateCommand> {
         match name {
             "set-log" => command.add_option(CreateCommandOption::new(CommandOptionType::Channel, "channel", "Channel that receives incoming bot DMs").required(true)),
             "youtube" => command.add_option(CreateCommandOption::new(CommandOptionType::String, "url", "YouTube video URL").required(true)),
+            "ban" => command
+                .add_option(CreateCommandOption::new(CommandOptionType::User, "member", "Member to permanently ban").required(true))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "reason", "Reason for the ban").required(false)),
             "purge" => command.add_option(CreateCommandOption::new(CommandOptionType::Integer, "amount", "Number of messages to delete (1-100)").min_int_value(1).max_int_value(100).required(true)),
             "say" => command.add_option(CreateCommandOption::new(CommandOptionType::String, "message", "Text to post").required(true)),
             "dm" => command
@@ -1040,7 +1044,7 @@ pub async fn handle(http: &Http, command: &CommandInteraction, store: &Community
         "xp" | "leaderboard" => Some("xp"),
         "vibecheck" | "ship" | "fortune" | "wyr" => Some("fun"),
         "youtube" => Some("social"),
-        "dm" | "set-log" | "purge" | "snipe" | "sticky" | "rule" | "autorole" | "reaction-role" => Some("moderation"),
+        "dm" | "set-log" | "ban" | "purge" | "snipe" | "sticky" | "rule" | "autorole" | "reaction-role" => Some("moderation"),
         "play" | "join" | "leave" | "pause" | "resume" | "skip" | "stop" | "queue" | "volume" | "lyrics" => Some("music"),
         "uptime" | "update" | "commands" | "sync" | "tos" | "say" | "ticket" | "ticket-panel" | "ticket-close" | "backup" | "embed" | "custom-command" | "vanity" | "premium-status" | "announcement" | "event" => Some("utility"),
         _ => None,
@@ -1062,6 +1066,45 @@ pub async fn handle(http: &Http, command: &CommandInteraction, store: &Community
         }
     }
     let response = match name {
+        "ban" => {
+            let permitted = command.member.as_ref().and_then(|member| member.permissions).map(|p| p.ban_members()).unwrap_or(false);
+            let target = command.data.options.iter().find_map(|option| {
+                if option.name == "member" {
+                    if let CommandDataOptionValue::User(user_id) = &option.value { Some(*user_id) } else { None }
+                } else { None }
+            });
+            let reason = command.data.options.iter().find_map(|option| {
+                if option.name == "reason" {
+                    if let CommandDataOptionValue::String(value) = &option.value { Some(value.as_str()) } else { None }
+                } else { None }
+            }).unwrap_or("No reason provided.");
+            if !permitted {
+                "You need the **Ban Members** permission to use this command.".into()
+            } else if let Some(target) = target {
+                if target == command.user.id {
+                    "You cannot ban yourself.".into()
+                } else {
+                    match GuildId::new(guild_id).ban_with_reason(http, target, 0, reason).await {
+                        Ok(()) => {
+                            store.set_record("permanent_bans", &format!("{guild_id}:{}", target.get()), Some(serde_json::json!({
+                                "user_id": target.get(),
+                                "guild_id": guild_id,
+                                "reason": reason,
+                                "banned_by": user_id,
+                                "created_at": now_seconds()
+                            })));
+                            format!("<@{}> has been permanently banned. If they are unbanned manually and rejoin, Mallow Bot will ban them again.\nReason: {}", target.get(), reason)
+                        }
+                        Err(error) => {
+                            warn!(%error, guild_id, user_id = target.get(), "Could not apply permanent server ban");
+                            "I couldn't ban that member. Check that my role is above theirs and that I have **Ban Members** permission.".into()
+                        }
+                    }
+                }
+            } else {
+                "Choose a member to ban.".into()
+            }
+        }
         "say" => {
             let permitted = command.member.as_ref().and_then(|member| member.permissions).map(|p| p.manage_messages()).unwrap_or(false);
             if !permitted { "You need Manage Messages permission to use this command.".to_string() }
