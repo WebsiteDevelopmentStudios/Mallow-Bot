@@ -303,6 +303,7 @@ pub fn commands() -> Vec<CreateCommand> {
         ("ticket-panel", "Post a support ticket panel"),
         ("ticket-close", "Close the ticket channel"),
         ("ban", "Permanently ban a member from this server"),
+        ("unban", "Unban a user by their Discord ID"),
         ("purge", "Delete recent messages from this channel"),
         ("set-log", "Set the bot DM log channel (developer only)"),
     ].into_iter().map(|(name, description)| {
@@ -313,6 +314,7 @@ pub fn commands() -> Vec<CreateCommand> {
             "ban" => command
                 .add_option(CreateCommandOption::new(CommandOptionType::User, "member", "Member to permanently ban").required(true))
                 .add_option(CreateCommandOption::new(CommandOptionType::String, "reason", "Reason for the ban").required(false)),
+            "unban" => command.add_option(CreateCommandOption::new(CommandOptionType::String, "user_id", "Discord user ID to unban").required(true)),
             "purge" => command.add_option(CreateCommandOption::new(CommandOptionType::Integer, "amount", "Number of messages to delete (1-100)").min_int_value(1).max_int_value(100).required(true)),
             "say" => command.add_option(CreateCommandOption::new(CommandOptionType::String, "message", "Text to post").required(true)),
             "dm" => command
@@ -1044,7 +1046,7 @@ pub async fn handle(http: &Http, command: &CommandInteraction, store: &Community
         "xp" | "leaderboard" => Some("xp"),
         "vibecheck" | "ship" | "fortune" | "wyr" => Some("fun"),
         "youtube" => Some("social"),
-        "dm" | "set-log" | "ban" | "purge" | "snipe" | "sticky" | "rule" | "autorole" | "reaction-role" => Some("moderation"),
+        "dm" | "set-log" | "ban" | "unban" | "purge" | "snipe" | "sticky" | "rule" | "autorole" | "reaction-role" => Some("moderation"),
         "play" | "join" | "leave" | "pause" | "resume" | "skip" | "stop" | "queue" | "volume" | "lyrics" => Some("music"),
         "uptime" | "update" | "commands" | "sync" | "tos" | "say" | "ticket" | "ticket-panel" | "ticket-close" | "backup" | "embed" | "custom-command" | "vanity" | "premium-status" | "announcement" | "event" => Some("utility"),
         _ => None,
@@ -1103,6 +1105,31 @@ pub async fn handle(http: &Http, command: &CommandInteraction, store: &Community
                 }
             } else {
                 "Choose a member to ban.".into()
+            }
+        }
+        "unban" => {
+            let permitted = command.member.as_ref().and_then(|member| member.permissions).map(|p| p.ban_members()).unwrap_or(false);
+            let raw_id = command.data.options.iter().find_map(|option| {
+                if option.name == "user_id" {
+                    if let CommandDataOptionValue::String(value) = &option.value { Some(value.as_str()) } else { None }
+                } else { None }
+            }).unwrap_or("");
+            let target_id = raw_id.trim().parse::<u64>().ok().filter(|id| *id > 0);
+            if !permitted {
+                "You need the **Ban Members** permission to use this command.".into()
+            } else if let Some(target_id) = target_id {
+                match GuildId::new(guild_id).unban(http, UserId::new(target_id)).await {
+                    Ok(()) => {
+                        store.set_record("permanent_bans", &format!("{guild_id}:{target_id}"), None);
+                        format!("Successfully unbanned user ID `{target_id}`. Their permanent-ban record has also been cleared.")
+                    }
+                    Err(error) => {
+                        warn!(%error, guild_id, user_id = target_id, "Could not unban user");
+                        "I couldn't unban that user. Check the ID and make sure I have **Ban Members** permission.".into()
+                    }
+                }
+            } else {
+                "Enter a valid Discord user ID (numbers only).".into()
             }
         }
         "say" => {
