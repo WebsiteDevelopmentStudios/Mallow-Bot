@@ -318,7 +318,9 @@ pub fn commands() -> Vec<CreateCommand> {
             "unban" => command.add_option(CreateCommandOption::new(CommandOptionType::String, "user_id", "Discord user ID to unban").required(true)),
             "server-copy" => command
                 .add_option(CreateCommandOption::new(CommandOptionType::String, "server_id", "Source server ID (bot must be in that server)").required(false))
-                .add_option(CreateCommandOption::new(CommandOptionType::String, "template_code", "Discord server template code or link").required(false)),
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "template_code", "Discord server template code or link").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::Boolean, "delete_everything", "Delete existing channels/categories before copying (default: false)").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::Boolean, "confirm_delete", "Confirm deletion of all existing channels/categories").required(false)),
             "purge" => command.add_option(CreateCommandOption::new(CommandOptionType::Integer, "amount", "Number of messages to delete (1-100)").min_int_value(1).max_int_value(100).required(true)),
             "say" => command.add_option(CreateCommandOption::new(CommandOptionType::String, "message", "Text to post").required(true)),
             "dm" => command
@@ -1147,6 +1149,8 @@ pub async fn handle(http: &Http, command: &CommandInteraction, store: &Community
             }).filter(|value| !value.is_empty());
             let source_raw = option_string("server_id");
             let template_raw = option_string("template_code");
+            let delete_everything = command.data.options.iter().any(|option| option.name == "delete_everything" && matches!(&option.value, CommandDataOptionValue::Boolean(true)));
+            let confirm_delete = command.data.options.iter().any(|option| option.name == "confirm_delete" && matches!(&option.value, CommandDataOptionValue::Boolean(true)));
             if !permitted {
                 "You need **Manage Channels** permission in this server to copy channels here.".into()
             } else if source_raw.is_some() == template_raw.is_some() {
@@ -1173,6 +1177,25 @@ pub async fn handle(http: &Http, command: &CommandInteraction, store: &Community
                             if source_channels.is_empty() {
                                 "That template doesn't contain any channels to copy.".into()
                             } else {
+                                if delete_everything {
+                                    let existing = match GuildId::new(guild_id).channels(http).await {
+                                        Ok(channels) => channels,
+                                        Err(error) => {
+                                            warn!(%error, guild_id, "Could not list destination channels for server-copy");
+                                            let _ = respond(http, command, "Could not list existing channels, so nothing was changed.".into(), true, deferred).await;
+                                            return true;
+                                        }
+                                    };
+                                    if !confirm_delete {
+                                        let _ = respond(http, command, format!("**Deletion preview — nothing has been changed.** This will delete **{}** existing channels/categories, then copy **{}** channels/categories from the template. Re-run /server-copy with delete_everything=true and confirm_delete=true to proceed.", existing.len(), source_channels.len()), true, deferred).await;
+                                        return true;
+                                    }
+                                    for channel in existing.values() {
+                                        if let Err(error) = channel.delete(http).await {
+                                            warn!(%error, channel_id = channel.id.get(), "Could not delete existing channel during server-copy");
+                                        }
+                                    }
+                                }
                                 let mut roles_created = 0usize;
                                 let mut categories_created = 0usize;
                                 let mut channels_created = 0usize;
@@ -1272,6 +1295,25 @@ pub async fn handle(http: &Http, command: &CommandInteraction, store: &Community
                             Ok(source_channels) => {
                                 let mut source: Vec<_> = source_channels.into_values().collect();
                                 source.sort_by_key(|channel| (channel.position, channel.id.get()));
+                                if delete_everything {
+                                    let existing = match GuildId::new(guild_id).channels(http).await {
+                                        Ok(channels) => channels,
+                                        Err(error) => {
+                                            warn!(%error, guild_id, "Could not list destination channels for server-copy");
+                                            let _ = respond(http, command, "Could not list existing channels, so nothing was changed.".into(), true, deferred).await;
+                                            return true;
+                                        }
+                                    };
+                                    if !confirm_delete {
+                                        let _ = respond(http, command, format!("**Deletion preview — nothing has been changed.** This will delete **{}** existing channels/categories, then copy **{}** channels/categories from source server {}. Re-run /server-copy with delete_everything=true and confirm_delete=true to proceed.", existing.len(), source.len(), source_id), true, deferred).await;
+                                        return true;
+                                    }
+                                    for channel in existing.values() {
+                                        if let Err(error) = channel.delete(http).await {
+                                            warn!(%error, channel_id = channel.id.get(), "Could not delete existing channel during server-copy");
+                                        }
+                                    }
+                                }
                                 let mut category_map = std::collections::HashMap::new();
                                 let mut copied_categories = 0usize;
                                 let mut copied_channels = 0usize;
