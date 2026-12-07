@@ -3,7 +3,7 @@ const defaults = { prefix: "-mb", greeting: "hey! i'm Mallow Bot ☁️", greeti
 const cookieName = "mallow_session";
 const enc = new TextEncoder();
 function json(data, status=200, headers={}) { return new Response(JSON.stringify(data), { status, headers: { ...corsHeaders, ...headers } }); }
-function cookie(request, name) { const part=(request.headers.get("Cookie")||"").split(";").map(x=>x.trim()).find(x=>x.startsWith(name+"=")); return part ? decodeURIComponent(part.slice(name.length+1)) : ""; }
+function cookie(request, name) { const part=(request.headers.get("Cookie")||"").split(";").map(x=>x.trim()).find(x=>x.startsWith(name+"=")); if(!part)return ""; try{return decodeURIComponent(part.slice(name.length+1))}catch{return ""} }
 function b64(bytes) { let s=""; for(const b of bytes)s+=String.fromCharCode(b); return btoa(s).replace(/=/g,"").replace(/\+/g,"-").replace(/\//g,"_"); }
 function unb64(s) { s=s.replace(/-/g,"+").replace(/_/g,"/"); s+="=".repeat((4-s.length%4)%4); return Uint8Array.from(atob(s),c=>c.charCodeAt(0)); }
 async function sign(value, secret) { const key=await crypto.subtle.importKey("raw",enc.encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]); return b64(new Uint8Array(await crypto.subtle.sign("HMAC",key,enc.encode(value)))); }
@@ -21,14 +21,15 @@ async function settings(env) { await env.MALLOW_DB.prepare("CREATE TABLE IF NOT 
   const r=await fetch("https://discord.com/api/oauth2/token",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body:form});
   if(!r.ok) return {session:s,refreshed:false,refreshFailed:true};
   const d=await r.json();
-  return {session:{...s,user:{...s.user,access_token:d.access_token,refresh_token:d.refresh_token||s.user.refresh_token,token_expires_at:Date.now()+Number(d.expires_in||604800)*1000}},refreshed:true};
+  return {session:{...s,exp:Date.now()+7*24*60*60*1000,user:{...s.user,access_token:d.access_token,refresh_token:d.refresh_token||s.user.refresh_token,token_expires_at:Date.now()+Number(d.expires_in||604800)*1000}},refreshed:true};
 }
+const refreshedSessions = new Map();
 async function loadCachedUserGuilds(env, s) {
   await env.MALLOW_DB.prepare("CREATE TABLE IF NOT EXISTS oauth_guild_cache (user_id TEXT PRIMARY KEY, guilds_json TEXT NOT NULL, expires_at INTEGER NOT NULL)").run();
   const cached=await env.MALLOW_DB.prepare("SELECT guilds_json,expires_at FROM oauth_guild_cache WHERE user_id=?").bind(s.user.id).first();
   if(cached && Number(cached.expires_at)>Date.now()){try{return {guilds:JSON.parse(cached.guilds_json),session:s}}catch{}}
   let active=s;let r=await fetch("https://discord.com/api/users/@me/guilds",{headers:{authorization:"Bearer "+active.user.access_token}});
-  if(r.status===401){const refreshed=await refreshDiscordSession(env,active,true);if(refreshed.refreshed){active=refreshed.session;r=await fetch("https://discord.com/api/users/@me/guilds",{headers:{authorization:"Bearer "+active.user.access_token}})}}
+  if(r.status===401){const refreshed=await refreshDiscordSession(env,active,true);if(refreshed.refreshed){active=refreshed.session;refreshedSessions.set(active.user.id,active);r=await fetch("https://discord.com/api/users/@me/guilds",{headers:{authorization:"Bearer "+active.user.access_token}})}}
   if(!r.ok){const retryAfter=Math.max(1,Number(r.headers.get("Retry-After")||60));return {error:r.status===429?`Discord is rate-limiting requests. Wait about ${Math.ceil(retryAfter)} seconds before trying again.`:`Discord guild list failed (HTTP ${r.status}).`,status:r.status===429?429:(r.status===401?401:502),retryAfter:r.status===429?retryAfter:undefined}}
   const guilds=await r.json();
   await env.MALLOW_DB.prepare("INSERT INTO oauth_guild_cache(user_id,guilds_json,expires_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET guilds_json=excluded.guilds_json,expires_at=excluded.expires_at").bind(active.user.id,JSON.stringify(guilds),Date.now()+5*60*1000).run();
@@ -652,7 +653,19 @@ export async function onRequest(context) {
   const state=b64(crypto.getRandomValues(new Uint8Array(24)));const signed=await token({state,exp:Date.now()+10*60*1000},env.SESSION_SECRET);const auth=new URL("https://discord.com/oauth2/authorize");auth.searchParams.set("client_id",env.CLIENT_ID);auth.searchParams.set("redirect_uri",env.REDIRECT_URI);auth.searchParams.set("response_type","code");auth.searchParams.set("scope","identify guilds");auth.searchParams.set("state",state);
   return new Response(null,{status:302,headers:{"location":auth.toString(),"set-cookie":"mallow_oauth_state="+encodeURIComponent(signed)+"; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600","cache-control":"no-store"}});
  }
- try{return await route(request,env)}catch(e){console.error("Mallow dashboard request failed",{path:url.pathname,method:request.method,errorName:e?.name||"Error",errorMessage:String(e?.message||e).slice(0,300)});return json({error:"Dashboard request failed. Check the Pages Function logs."},500)}
+ try{
+  const response=await route(request,env);
+  const current=await session(request,env);
+  const refreshed=current?.user?.id?refreshedSessions.get(current.user.id):null;
+  if(refreshed){
+   refreshedSessions.delete(current.user.id);
+   const signed=await token(refreshed,env.SESSION_SECRET);
+   const headers=new Headers(response.headers);
+   headers.append("set-cookie",cookieHeader(signed,7*24*60*60));
+   return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
+  }
+  return response;
+ }catch(e){console.error("Mallow dashboard request failed",{path:url.pathname,method:request.method,errorName:e?.name||"Error",errorMessage:String(e?.message||e).slice(0,300)});return json({error:"Dashboard request failed. Check the Pages Function logs."},500)}
 }
 // Redeploy after refreshing the production session secret.
 // Redeploy after updating the Discord OAuth client secret.
