@@ -1188,8 +1188,8 @@ pub async fn handle(http: &Http, command: &CommandInteraction, store: &Community
                     if let CommandDataOptionValue::Attachment(attachment) = &option.value { Some(attachment.url.clone()) } else { None }
                 } else { None }
             });
-            let delete_everything = command.data.options.iter().any(|option| option.name == "delete_everything" && matches!(option.value, CommandDataOptionValue::Boolean(true)));
-            let confirm_delete = command.data.options.iter().any(|option| option.name == "confirm_delete" && matches!(option.value, CommandDataOptionValue::Boolean(true)));
+            let delete_everything = command.data.options.iter().any(|option| option.name == "delete_everything" && matches!(&option.value, CommandDataOptionValue::Boolean(true)));
+            let confirm_delete = command.data.options.iter().any(|option| option.name == "confirm_delete" && matches!(&option.value, CommandDataOptionValue::Boolean(true)));
             let input_count = source_raw.is_some() as u8 + template_raw.is_some() as u8 + screenshot_url.is_some() as u8;
             if !permitted {
                 "You need **Manage Channels** permission in this server to copy channels here.".into()
