@@ -1184,7 +1184,10 @@ pub async fn handle(http: &Http, command: &CommandInteraction, store: &Community
                                         .and_then(|value| value.parse::<u64>().ok())
                                         .or_else(|| role.get("id").and_then(Value::as_u64)).unwrap_or(0);
                                     let managed = role.get("managed").and_then(Value::as_bool).unwrap_or(false);
-                                    if role_name.is_empty() || managed || role_id.to_string() == serialized.get("id").and_then(Value::as_str).unwrap_or("") {
+                                    let template_guild_id = serialized.get("id").and_then(Value::as_str)
+                                        .and_then(|value| value.parse::<u64>().ok())
+                                        .or_else(|| serialized.get("id").and_then(Value::as_u64)).unwrap_or(0);
+                                    if role_name.is_empty() || managed || role_id == template_guild_id {
                                         continue;
                                     }
                                     let permissions = role.get("permissions").and_then(Value::as_str)
