@@ -27,10 +27,13 @@ const refreshedSessions = new Map();
 async function loadCachedUserGuilds(env, s) {
   await env.MALLOW_DB.prepare("CREATE TABLE IF NOT EXISTS oauth_guild_cache (user_id TEXT PRIMARY KEY, guilds_json TEXT NOT NULL, expires_at INTEGER NOT NULL)").run();
   const cached=await env.MALLOW_DB.prepare("SELECT guilds_json,expires_at FROM oauth_guild_cache WHERE user_id=?").bind(s.user.id).first();
-  if(cached && Number(cached.expires_at)>Date.now()){try{return {guilds:JSON.parse(cached.guilds_json),session:s}}catch{}}
-  let active=s;let r=await fetch("https://discord.com/api/users/@me/guilds",{headers:{authorization:"Bearer "+active.user.access_token}});
-  if(r.status===401){const refreshed=await refreshDiscordSession(env,active,true);if(refreshed.refreshed){active=refreshed.session;refreshedSessions.set(active.user.id,active);r=await fetch("https://discord.com/api/users/@me/guilds",{headers:{authorization:"Bearer "+active.user.access_token}})}}
-  if(!r.ok){const retryAfter=Math.max(1,Number(r.headers.get("Retry-After")||60));return {error:r.status===429?`Discord is rate-limiting requests. Wait about ${Math.ceil(retryAfter)} seconds before trying again.`:`Discord guild list failed (HTTP ${r.status}).`,status:r.status===429?429:(r.status===401?401:502),retryAfter:r.status===429?retryAfter:undefined}}
+  let staleGuilds=null;
+  if(cached){try{const parsed=JSON.parse(cached.guilds_json);if(Array.isArray(parsed)){if(Number(cached.expires_at)>Date.now())return {guilds:parsed,session:s};if(Number(cached.expires_at)>Date.now()-35*60*1000)staleGuilds=parsed}}catch{}}
+  let active=s;let r;
+  try{r=await fetch("https://discord.com/api/users/@me/guilds",{headers:{authorization:"Bearer "+active.user.access_token},signal:AbortSignal.timeout(10000)})}
+  catch(error){if(staleGuilds)return {guilds:staleGuilds,session:active,stale:true};throw error}
+  if(r.status===401){const refreshed=await refreshDiscordSession(env,active,true);if(refreshed.refreshed){active=refreshed.session;refreshedSessions.set(active.user.id,active);r=await fetch("https://discord.com/api/users/@me/guilds",{headers:{authorization:"Bearer "+active.user.access_token},signal:AbortSignal.timeout(10000)})}}
+  if(!r.ok){if(staleGuilds&&(r.status===429||r.status>=500))return {guilds:staleGuilds,session:active,stale:true};const retryAfter=Math.max(1,Number(r.headers.get("Retry-After")||60));return {error:r.status===429?"Discord is rate-limiting requests. Wait about "+Math.ceil(retryAfter)+" seconds before trying again.":"Discord guild list failed (HTTP "+r.status+").",status:r.status===429?429:(r.status===401?401:502),retryAfter:r.status===429?retryAfter:undefined}}
   const guilds=await r.json();
   await env.MALLOW_DB.prepare("INSERT INTO oauth_guild_cache(user_id,guilds_json,expires_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET guilds_json=excluded.guilds_json,expires_at=excluded.expires_at").bind(active.user.id,JSON.stringify(guilds),Date.now()+5*60*1000).run();
   return {guilds,session:active};
@@ -48,6 +51,19 @@ async function cachedUserGuilds(env, s) {
   try { return await request; }
   finally { if (guildListInFlight.get(key) === request) guildListInFlight.delete(key); }
 }
+const botGuildMembershipCache = new Map();
+const botGuildMembershipInFlight = new Map();
+async function botGuildMembership(env,guildId){
+ const cached=botGuildMembershipCache.get(guildId);
+ if(cached&&cached.expiresAt>Date.now())return cached.present;
+ const pending=botGuildMembershipInFlight.get(guildId);
+ if(pending)return pending;
+ const request=fetch("https://discord.com/api/guilds/"+guildId,{headers:{authorization:"Bot "+env.BOT_TOKEN},signal:AbortSignal.timeout(10000)})
+  .then(response=>({present:response.ok,cacheable:response.ok||response.status===404}))
+  .then(result=>{if(result.cacheable)botGuildMembershipCache.set(guildId,{present:result.present,expiresAt:Date.now()+30000});return result.present});
+ botGuildMembershipInFlight.set(guildId,request);
+ try{return await request}finally{if(botGuildMembershipInFlight.get(guildId)===request)botGuildMembershipInFlight.delete(guildId)}
+}
 async function authorizedGuild(s, env, guildId) {
   if(!/^\d{17,20}$/.test(guildId||"")) return {error:"Select a valid Discord server.",status:400};
   if(!s?.user?.access_token) return {error:"Sign in again to manage server settings.",status:401};
@@ -56,7 +72,7 @@ async function authorizedGuild(s, env, guildId) {
   if(!guild) return {error:"That server is not available to your Discord account.",status:403};
   let permissions=0n;try{permissions=BigInt(guild.permissions||"0")}catch{}
   if((permissions&8n)===0n&&(permissions&32n)===0n) return {error:"You need Administrator or Manage Server permission to configure Mallow here.",status:403};
-  if(env.BOT_TOKEN){const br=await fetch("https://discord.com/api/guilds/"+guildId,{headers:{authorization:"Bot "+env.BOT_TOKEN}});if(!br.ok)return {error:"Mallow Bot must be in this server before you can configure it.",status:409};}
+  if(env.BOT_TOKEN){const botAccess=await botGuildMembership(env,guildId);if(!botAccess)return {error:"Mallow Bot must be in this server before you can configure it.",status:409};}
   return {guild};
 }
  let guildSettingsReady=false;
