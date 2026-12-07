@@ -348,10 +348,10 @@ pub fn commands() -> Vec<CreateCommand> {
                 .add_option(CreateCommandOption::new(CommandOptionType::Role, "role", "Role to give new members").required(false)),
             "rule" => command
                 .add_option(CreateCommandOption::new(CommandOptionType::Boolean, "make_verified_role", "Create a new verified role").required(true))
-                .add_option(CreateCommandOption::new(CommandOptionType::Role, "verified_role", "Existing role to use when make_verified_role is false").required(false))
                 .add_option(CreateCommandOption::new(CommandOptionType::String, "message_id", "Rules message ID in this channel").required(true))
                 .add_option(CreateCommandOption::new(CommandOptionType::Boolean, "setup_channels", "Hide all channels and voice channels from @everyone").required(true))
                 .add_option(CreateCommandOption::new(CommandOptionType::String, "reaction_emoji", "Emoji members react with to verify").required(true))
+                .add_option(CreateCommandOption::new(CommandOptionType::Role, "verified_role", "Existing role to use when make_verified_role is false").required(false))
                 .add_option(CreateCommandOption::new(CommandOptionType::String, "role_color", "Role color name or hex code, e.g. blue or #5865F2").required(false))
                 .add_option(CreateCommandOption::new(CommandOptionType::String, "role_name", "New verified role name (defaults to Verified)").required(false)),
             "announcement" => command
