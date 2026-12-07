@@ -316,7 +316,9 @@ pub fn commands() -> Vec<CreateCommand> {
                 .add_option(CreateCommandOption::new(CommandOptionType::User, "member", "Member to permanently ban").required(true))
                 .add_option(CreateCommandOption::new(CommandOptionType::String, "reason", "Reason for the ban").required(false)),
             "unban" => command.add_option(CreateCommandOption::new(CommandOptionType::String, "user_id", "Discord user ID to unban").required(true)),
-            "server-copy" => command.add_option(CreateCommandOption::new(CommandOptionType::String, "server_id", "ID of the source server to copy channels from").required(true)),
+            "server-copy" => command
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "server_id", "Source server ID (bot must be in that server)").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "template_code", "Discord server template code or link").required(false)),
             "purge" => command.add_option(CreateCommandOption::new(CommandOptionType::Integer, "amount", "Number of messages to delete (1-100)").min_int_value(1).max_int_value(100).required(true)),
             "say" => command.add_option(CreateCommandOption::new(CommandOptionType::String, "message", "Text to post").required(true)),
             "dm" => command
@@ -1137,71 +1139,167 @@ pub async fn handle(http: &Http, command: &CommandInteraction, store: &Community
         "server-copy" => {
             let permitted = command.member.as_ref().and_then(|member| member.permissions)
                 .map(|permissions| permissions.manage_channels()).unwrap_or(false);
-            let raw_id = command.data.options.iter().find_map(|option| {
-                if option.name == "server_id" {
-                    if let CommandDataOptionValue::String(value) = &option.value { Some(value.as_str()) } else { None }
+            let option_string = |key: &str| command.data.options.iter().find_map(|option| {
+                if option.name == key {
+                    if let CommandDataOptionValue::String(value) = &option.value { Some(value.trim().to_owned()) } else { None }
                 } else { None }
-            }).unwrap_or("");
-            let source_id = raw_id.trim().parse::<u64>().ok().filter(|id| *id > 0);
+            }).filter(|value| !value.is_empty());
+            let source_raw = option_string("server_id");
+            let template_raw = option_string("template_code");
             if !permitted {
                 "You need **Manage Channels** permission in this server to copy channels here.".into()
-            } else if let Some(source_id) = source_id {
-                if source_id == guild_id {
-                    "The source server is already this server. Provide a different server ID.".into()
-                } else {
-                    match GuildId::new(source_id).channels(http).await {
+            } else if source_raw.is_some() == template_raw.is_some() {
+                "Provide exactly one of **server_id** or **template_code**.".into()
+            } else if let Some(raw_code) = template_raw {
+                let code = raw_code.trim_end_matches('/').rsplit('/').next().unwrap_or(&raw_code);
+                match reqwest::get(format!("https://discord.com/api/v10/guilds/templates/{code}")).await {
+                    Err(error) => {
+                        warn!(%error, "Could not request Discord server template");
+                        "I couldn't reach Discord to read that template. Try again in a moment.".into()
+                    }
+                    Ok(response) if !response.status().is_success() => {
+                        format!("Discord couldn't find or load template `{code}` (HTTP {}). Check that the template link/code is valid and still active.", response.status())
+                    }
+                    Ok(response) => match response.json::<Value>().await {
                         Err(error) => {
-                            warn!(%error, source_guild_id = source_id, "Could not read source server channels");
-                            "I couldn't access that source server. Make sure Mallow Bot is a member of it and can access its channel list.".into()
+                            warn!(%error, "Could not parse Discord server template");
+                            "Discord returned an invalid template response.".into()
                         }
-                        Ok(source_channels) => {
-                            let mut source: Vec<_> = source_channels.into_values().collect();
-                            source.sort_by_key(|channel| (channel.position, channel.id.get()));
-                            let mut category_map = std::collections::HashMap::new();
-                            let mut copied_categories = 0usize;
-                            let mut copied_channels = 0usize;
-                            let mut failed = 0usize;
+                        Ok(payload) => {
+                            let serialized = payload.get("serialized_source_guild").unwrap_or(&Value::Null);
+                            let source_roles = serialized.get("roles").and_then(Value::as_array).cloned().unwrap_or_default();
+                            let source_channels = serialized.get("channels").and_then(Value::as_array).cloned().unwrap_or_default();
+                            if source_channels.is_empty() {
+                                "That template doesn't contain any channels to copy.".into()
+                            } else {
+                                let mut roles_created = 0usize;
+                                let mut categories_created = 0usize;
+                                let mut channels_created = 0usize;
+                                let mut failed = 0usize;
 
-                            // Create categories first so their child channels can be placed inside them.
-                            for channel in source.iter().filter(|channel| channel.kind == ChannelType::Category) {
-                                let builder = CreateChannel::new(channel.name.clone()).kind(ChannelType::Category);
-                                match GuildId::new(guild_id).create_channel(http, builder).await {
-                                    Ok(created) => {
-                                        category_map.insert(channel.id, created.id);
-                                        copied_categories += 1;
+                                // Create role definitions first. Discord's @everyone role is implicit and cannot be recreated.
+                                for role in &source_roles {
+                                    let role_name = role.get("name").and_then(Value::as_str).unwrap_or("").trim();
+                                    let role_id = role.get("id").and_then(Value::as_str)
+                                        .and_then(|value| value.parse::<u64>().ok())
+                                        .or_else(|| role.get("id").and_then(Value::as_u64)).unwrap_or(0);
+                                    let managed = role.get("managed").and_then(Value::as_bool).unwrap_or(false);
+                                    if role_name.is_empty() || managed || role_id.to_string() == serialized.get("id").and_then(Value::as_str).unwrap_or("") {
+                                        continue;
                                     }
-                                    Err(error) => {
-                                        warn!(%error, source_channel_id = channel.id.get(), "Could not copy source category");
-                                        failed += 1;
+                                    let permissions = role.get("permissions").and_then(Value::as_str)
+                                        .and_then(|value| value.parse::<u64>().ok())
+                                        .or_else(|| role.get("permissions").and_then(Value::as_u64)).unwrap_or(0);
+                                    let colour = role.get("color").and_then(Value::as_u64).unwrap_or(0) as u32;
+                                    let hoist = role.get("hoist").and_then(Value::as_bool).unwrap_or(false);
+                                    let mentionable = role.get("mentionable").and_then(Value::as_bool).unwrap_or(false);
+                                    let builder = serenity::builder::EditRole::new()
+                                        .name(role_name)
+                                        .colour(serenity::all::Colour::new(colour))
+                                        .hoist(hoist)
+                                        .mentionable(mentionable)
+                                        .permissions(Permissions::from_bits_truncate(permissions));
+                                    match GuildId::new(guild_id).create_role(http, builder).await {
+                                        Ok(_) => roles_created += 1,
+                                        Err(error) => {
+                                            warn!(%error, role_name, "Could not create role from server template");
+                                            failed += 1;
+                                        }
                                     }
                                 }
+
+                                // Create categories first and map template IDs to the new destination IDs.
+                                let mut category_map = std::collections::HashMap::<u64, serenity::all::ChannelId>::new();
+                                for channel in source_channels.iter().filter(|channel| channel.get("type").and_then(Value::as_u64) == Some(4)) {
+                                    let name = channel.get("name").and_then(Value::as_str).unwrap_or("category");
+                                    let source_id = channel.get("id").and_then(Value::as_str).and_then(|value| value.parse::<u64>().ok())
+                                        .or_else(|| channel.get("id").and_then(Value::as_u64)).unwrap_or(0);
+                                    match GuildId::new(guild_id).create_channel(http, CreateChannel::new(name).kind(ChannelType::Category)).await {
+                                        Ok(created) => {
+                                            category_map.insert(source_id, created.id);
+                                            categories_created += 1;
+                                        }
+                                        Err(error) => {
+                                            warn!(%error, channel_name = name, "Could not create category from server template");
+                                            failed += 1;
+                                        }
+                                    }
+                                }
+
+                                for channel in source_channels.iter().filter(|channel| channel.get("type").and_then(Value::as_u64) != Some(4)) {
+                                    let name = channel.get("name").and_then(Value::as_str).unwrap_or("new-channel");
+                                    let raw_type = channel.get("type").cloned().unwrap_or(Value::from(0));
+                                    let kind = serde_json::from_value::<ChannelType>(raw_type).unwrap_or(ChannelType::Text);
+                                    let mut builder = CreateChannel::new(name).kind(kind);
+                                    let parent_id = channel.get("parent_id").and_then(Value::as_str).and_then(|value| value.parse::<u64>().ok())
+                                        .or_else(|| channel.get("parent_id").and_then(Value::as_u64));
+                                    if let Some(new_parent) = parent_id.and_then(|id| category_map.get(&id).copied()) {
+                                        builder = builder.category(new_parent);
+                                    }
+                                    match GuildId::new(guild_id).create_channel(http, builder).await {
+                                        Ok(_) => channels_created += 1,
+                                        Err(error) => {
+                                            warn!(%error, channel_name = name, "Could not create channel from server template");
+                                            failed += 1;
+                                        }
+                                    }
+                                }
+                                let template_name = payload.get("name").and_then(Value::as_str).unwrap_or("Discord template");
+                                format!(
+                                    "Template copy finished (**{}**): **{roles_created}** roles, **{categories_created}** categories, and **{channels_created}** channels created.{} Role assignments and permissions were not copied; no messages were copied.",
+                                    template_name,
+                                    if failed > 0 { format!(" **{failed}** items could not be created.") } else { String::new() }
+                                )
                             }
-
-                            for channel in source.iter().filter(|channel| channel.kind != ChannelType::Category) {
-                                let mut builder = CreateChannel::new(channel.name.clone()).kind(channel.kind);
-                                if let Some(parent_id) = channel.parent_id {
-                                    if let Some(new_parent) = category_map.get(&parent_id) {
-                                        builder = builder.category(*new_parent);
-                                    }
-                                }
-                                match GuildId::new(guild_id).create_channel(http, builder).await {
-                                    Ok(_) => copied_channels += 1,
-                                    Err(error) => {
-                                        warn!(%error, source_channel_id = channel.id.get(), "Could not copy source channel");
-                                        failed += 1;
-                                    }
-                                }
-                            }
-
-                            format!(
-                                "Channel copy finished from server `{source_id}`: **{copied_categories}** categories and **{copied_channels}** channels created.{} No messages or channel permissions were copied.",
-                                if failed > 0 { format!(" **{failed}** could not be created.") } else { String::new() }
-                            )
                         }
                     }
                 }
+            } else if let Some(raw_id) = source_raw {
+                let source_id = raw_id.parse::<u64>().ok().filter(|id| *id > 0);
+                if let Some(source_id) = source_id {
+                    if source_id == guild_id {
+                        "The source server is already this server. Provide a different server ID.".into()
+                    } else {
+                        match GuildId::new(source_id).channels(http).await {
+                            Err(error) => {
+                                warn!(%error, source_guild_id = source_id, "Could not read source server channels");
+                                "I couldn't access that source server. Make sure Mallow Bot is a member of it and can access its channel list.".into()
+                            }
+                            Ok(source_channels) => {
+                                let mut source: Vec<_> = source_channels.into_values().collect();
+                                source.sort_by_key(|channel| (channel.position, channel.id.get()));
+                                let mut category_map = std::collections::HashMap::new();
+                                let mut copied_categories = 0usize;
+                                let mut copied_channels = 0usize;
+                                let mut failed = 0usize;
+                                for channel in source.iter().filter(|channel| channel.kind == ChannelType::Category) {
+                                    match GuildId::new(guild_id).create_channel(http, CreateChannel::new(channel.name.clone()).kind(ChannelType::Category)).await {
+                                        Ok(created) => { category_map.insert(channel.id, created.id); copied_categories += 1; }
+                                        Err(error) => { warn!(%error, source_channel_id = channel.id.get(), "Could not copy source category"); failed += 1; }
+                                    }
+                                }
+                                for channel in source.iter().filter(|channel| channel.kind != ChannelType::Category) {
+                                    let mut builder = CreateChannel::new(channel.name.clone()).kind(channel.kind);
+                                    if let Some(new_parent) = channel.parent_id.and_then(|id| category_map.get(&id).copied()) {
+                                        builder = builder.category(new_parent);
+                                    }
+                                    match GuildId::new(guild_id).create_channel(http, builder).await {
+                                        Ok(_) => copied_channels += 1,
+                                        Err(error) => { warn!(%error, source_channel_id = channel.id.get(), "Could not copy source channel"); failed += 1; }
+                                    }
+                                }
+                                format!(
+                                    "Channel copy finished from server `{source_id}`: **{copied_categories}** categories and **{copied_channels}** channels created.{} No messages or channel permissions were copied.",
+                                    if failed > 0 { format!(" **{failed}** could not be created.") } else { String::new() }
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    "Enter a valid source server ID (numbers only).".into()
+                }
             } else {
-                "Enter a valid source server ID (numbers only).".into()
+                "Provide a source server ID or template code.".into()
             }
         }
         "say" => {
