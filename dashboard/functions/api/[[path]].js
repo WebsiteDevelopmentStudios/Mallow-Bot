@@ -23,7 +23,7 @@ async function settings(env) { await env.MALLOW_DB.prepare("CREATE TABLE IF NOT 
   const d=await r.json();
   return {session:{...s,user:{...s.user,access_token:d.access_token,refresh_token:d.refresh_token||s.user.refresh_token,token_expires_at:Date.now()+Number(d.expires_in||604800)*1000}},refreshed:true};
 }
-async function cachedUserGuilds(env, s) {
+async function loadCachedUserGuilds(env, s) {
   await env.MALLOW_DB.prepare("CREATE TABLE IF NOT EXISTS oauth_guild_cache (user_id TEXT PRIMARY KEY, guilds_json TEXT NOT NULL, expires_at INTEGER NOT NULL)").run();
   const cached=await env.MALLOW_DB.prepare("SELECT guilds_json,expires_at FROM oauth_guild_cache WHERE user_id=?").bind(s.user.id).first();
   if(cached && Number(cached.expires_at)>Date.now()){try{return {guilds:JSON.parse(cached.guilds_json),session:s}}catch{}}
@@ -33,6 +33,19 @@ async function cachedUserGuilds(env, s) {
   const guilds=await r.json();
   await env.MALLOW_DB.prepare("INSERT INTO oauth_guild_cache(user_id,guilds_json,expires_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET guilds_json=excluded.guilds_json,expires_at=excluded.expires_at").bind(active.user.id,JSON.stringify(guilds),Date.now()+5*60*1000).run();
   return {guilds,session:active};
+}
+// Coalesce simultaneous dashboard loads so parallel settings panels do not all
+// call Discord's /users/@me/guilds endpoint at once on a cold cache.
+const guildListInFlight = new Map();
+async function cachedUserGuilds(env, s) {
+  const key = String(s?.user?.id || "");
+  if (!key) return {error:"Sign in required.",status:401};
+  const pending = guildListInFlight.get(key);
+  if (pending) return pending;
+  const request = loadCachedUserGuilds(env, s);
+  guildListInFlight.set(key, request);
+  try { return await request; }
+  finally { if (guildListInFlight.get(key) === request) guildListInFlight.delete(key); }
 }
 async function authorizedGuild(s, env, guildId) {
   if(!/^\d{17,20}$/.test(guildId||"")) return {error:"Select a valid Discord server.",status:400};
@@ -45,19 +58,27 @@ async function authorizedGuild(s, env, guildId) {
   if(env.BOT_TOKEN){const br=await fetch("https://discord.com/api/guilds/"+guildId,{headers:{authorization:"Bot "+env.BOT_TOKEN}});if(!br.ok)return {error:"Mallow Bot must be in this server before you can configure it.",status:409};}
   return {guild};
 }
+ let guildSettingsReady=false;
+ let guildSettingsInitPromise=null;
  async function ensureGuildSettings(env){
-  await env.MALLOW_DB.prepare("CREATE TABLE IF NOT EXISTS guild_settings (guild_id TEXT PRIMARY KEY, prefix TEXT NOT NULL DEFAULT '-mb', greeting TEXT NOT NULL DEFAULT 'hey Mallow Bot', greetings INTEGER NOT NULL DEFAULT 1, mention_only INTEGER NOT NULL DEFAULT 1, disabled_commands TEXT NOT NULL DEFAULT '[]', features TEXT NOT NULL DEFAULT '{}', economy_config TEXT NOT NULL DEFAULT '{}', xp_config TEXT NOT NULL DEFAULT '{}', updated_at TEXT NOT NULL)").run();
-  for(const sql of [
-   "ALTER TABLE guild_settings ADD COLUMN features TEXT NOT NULL DEFAULT '{}'",
-   "ALTER TABLE guild_settings ADD COLUMN economy_config TEXT NOT NULL DEFAULT '{}'",
-   "ALTER TABLE guild_settings ADD COLUMN xp_config TEXT NOT NULL DEFAULT '{}'",
-   "ALTER TABLE guild_settings ADD COLUMN messages_config TEXT NOT NULL DEFAULT '{}'",
-   "ALTER TABLE guild_settings ADD COLUMN tickets_config TEXT NOT NULL DEFAULT '{}'"
-  ]){try{await env.MALLOW_DB.prepare(sql).run()}catch{}}
-
+  if(guildSettingsReady)return;
+  if(!guildSettingsInitPromise){
+   guildSettingsInitPromise=(async()=>{
+    await env.MALLOW_DB.prepare("CREATE TABLE IF NOT EXISTS guild_settings (guild_id TEXT PRIMARY KEY, prefix TEXT NOT NULL DEFAULT '-mb', greeting TEXT NOT NULL DEFAULT 'hey Mallow Bot', greetings INTEGER NOT NULL DEFAULT 1, mention_only INTEGER NOT NULL DEFAULT 1, disabled_commands TEXT NOT NULL DEFAULT '[]', features TEXT NOT NULL DEFAULT '{}', economy_config TEXT NOT NULL DEFAULT '{}', xp_config TEXT NOT NULL DEFAULT '{}', updated_at TEXT NOT NULL)").run();
+    for(const sql of [
+     "ALTER TABLE guild_settings ADD COLUMN features TEXT NOT NULL DEFAULT '{}'",
+     "ALTER TABLE guild_settings ADD COLUMN economy_config TEXT NOT NULL DEFAULT '{}'",
+     "ALTER TABLE guild_settings ADD COLUMN xp_config TEXT NOT NULL DEFAULT '{}'",
+     "ALTER TABLE guild_settings ADD COLUMN messages_config TEXT NOT NULL DEFAULT '{}'",
+     "ALTER TABLE guild_settings ADD COLUMN tickets_config TEXT NOT NULL DEFAULT '{}'"
+    ]){try{await env.MALLOW_DB.prepare(sql).run()}catch{}}
+   })();
+  }
+  try{await guildSettingsInitPromise;guildSettingsReady=true}
+  finally{guildSettingsInitPromise=null}
  }
 
-async function ensureSwearWords(env){
+async function initializeSwearWords(env){
   await env.MALLOW_DB.prepare("CREATE TABLE IF NOT EXISTS swear_words (word TEXT PRIMARY KEY, added_by TEXT NOT NULL, added_at TEXT NOT NULL)").run();
   await env.MALLOW_DB.prepare("CREATE TABLE IF NOT EXISTS swear_word_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)").run();
   // Versioned seed: add the multilingual defaults to existing databases without removing
@@ -126,16 +147,24 @@ async function ensureSwearWords(env){
       "f*ck","f**k","fuсk","sh1t","sh!t","b!tch","a$hole","d1ck","bast@rd","fuk","fck","phuck","f u c k","s h i t","bull sh*t","motherf*cker"
     ];
     const now=new Date().toISOString();
-    for(const raw of defaults){
-      const word=raw.trim().toLocaleLowerCase();
-      if(!word)continue;
-      await env.MALLOW_DB.prepare("INSERT INTO swear_words(word,added_by,added_at) VALUES(?,?,?) ON CONFLICT(word) DO NOTHING").bind(word,"system",now).run();
-    }
+    const statements=defaults.map(raw=>raw.trim().toLocaleLowerCase()).filter(Boolean)
+      .map(word=>env.MALLOW_DB.prepare("INSERT INTO swear_words(word,added_by,added_at) VALUES(?,?,?) ON CONFLICT(word) DO NOTHING").bind(word,"system",now));
+    // D1 batches avoid hundreds of sequential round trips on the first runtime-config request.
+    for(let i=0;i<statements.length;i+=100)await env.MALLOW_DB.batch(statements.slice(i,i+100));
     await env.MALLOW_DB.prepare("INSERT INTO swear_word_meta(key,value) VALUES('defaults_seeded_v4','1') ON CONFLICT(key) DO UPDATE SET value='1'").run();
   }
   // GOT is explicitly excluded, including from databases seeded by older versions.
   await env.MALLOW_DB.prepare("DELETE FROM swear_words WHERE lower(word)='got'").run();
 
+}
+
+let swearWordsReady=false;
+let swearWordsInitPromise=null;
+async function ensureSwearWords(env){
+ if(swearWordsReady)return;
+ if(!swearWordsInitPromise)swearWordsInitPromise=initializeSwearWords(env);
+ try{await swearWordsInitPromise;swearWordsReady=true}
+ finally{swearWordsInitPromise=null}
 }
 
 async function route(request, env) {
@@ -153,7 +182,7 @@ async function route(request, env) {
 
 
  if(path==="runtime-config"&&request.method==="GET"){
-  const expected=String(env.RUNTIME_CONFIG_SECRET||"");
+  const expected=String(env.RUNTIME_CONFIG_SECRET||env.MALLOW_DASHBOARD_CONFIG_SECRET||"");
   const supplied=(request.headers.get("Authorization")||"").replace(/^Bearer\s+/i,"");
   if(!expected||!supplied||supplied!==expected)return json({error:"Unauthorized."},401);
   const guildId=url.searchParams.get("guild_id")||"";
