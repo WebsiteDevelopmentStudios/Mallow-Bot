@@ -304,6 +304,7 @@ pub fn commands() -> Vec<CreateCommand> {
         ("ticket-close", "Close the ticket channel"),
         ("ban", "Permanently ban a member from this server"),
         ("unban", "Unban a user by their Discord ID"),
+        ("server-copy", "Copy channel names and categories from another server"),
         ("purge", "Delete recent messages from this channel"),
         ("set-log", "Set the bot DM log channel (developer only)"),
     ].into_iter().map(|(name, description)| {
@@ -315,6 +316,7 @@ pub fn commands() -> Vec<CreateCommand> {
                 .add_option(CreateCommandOption::new(CommandOptionType::User, "member", "Member to permanently ban").required(true))
                 .add_option(CreateCommandOption::new(CommandOptionType::String, "reason", "Reason for the ban").required(false)),
             "unban" => command.add_option(CreateCommandOption::new(CommandOptionType::String, "user_id", "Discord user ID to unban").required(true)),
+            "server-copy" => command.add_option(CreateCommandOption::new(CommandOptionType::String, "server_id", "ID of the source server to copy channels from").required(true)),
             "purge" => command.add_option(CreateCommandOption::new(CommandOptionType::Integer, "amount", "Number of messages to delete (1-100)").min_int_value(1).max_int_value(100).required(true)),
             "say" => command.add_option(CreateCommandOption::new(CommandOptionType::String, "message", "Text to post").required(true)),
             "dm" => command
@@ -1048,7 +1050,7 @@ pub async fn handle(http: &Http, command: &CommandInteraction, store: &Community
         "youtube" => Some("social"),
         "dm" | "set-log" | "ban" | "unban" | "purge" | "snipe" | "sticky" | "rule" | "autorole" | "reaction-role" => Some("moderation"),
         "play" | "join" | "leave" | "pause" | "resume" | "skip" | "stop" | "queue" | "volume" | "lyrics" => Some("music"),
-        "uptime" | "update" | "commands" | "sync" | "tos" | "say" | "ticket" | "ticket-panel" | "ticket-close" | "backup" | "embed" | "custom-command" | "vanity" | "premium-status" | "announcement" | "event" => Some("utility"),
+        "uptime" | "update" | "commands" | "sync" | "tos" | "say" | "ticket" | "ticket-panel" | "ticket-close" | "backup" | "server-copy" | "embed" | "custom-command" | "vanity" | "premium-status" | "announcement" | "event" => Some("utility"),
         _ => None,
     };
     if feature.and_then(|key| cfg.features.get(key).and_then(Value::as_bool)).unwrap_or(true) == false {
@@ -1130,6 +1132,76 @@ pub async fn handle(http: &Http, command: &CommandInteraction, store: &Community
                 }
             } else {
                 "Enter a valid Discord user ID (numbers only).".into()
+            }
+        }
+        "server-copy" => {
+            let permitted = command.member.as_ref().and_then(|member| member.permissions)
+                .map(|permissions| permissions.manage_channels()).unwrap_or(false);
+            let raw_id = command.data.options.iter().find_map(|option| {
+                if option.name == "server_id" {
+                    if let CommandDataOptionValue::String(value) = &option.value { Some(value.as_str()) } else { None }
+                } else { None }
+            }).unwrap_or("");
+            let source_id = raw_id.trim().parse::<u64>().ok().filter(|id| *id > 0);
+            if !permitted {
+                "You need **Manage Channels** permission in this server to copy channels here.".into()
+            } else if let Some(source_id) = source_id {
+                if source_id == guild_id {
+                    "The source server is already this server. Provide a different server ID.".into()
+                } else {
+                    match GuildId::new(source_id).channels(http).await {
+                        Err(error) => {
+                            warn!(%error, source_guild_id = source_id, "Could not read source server channels");
+                            "I couldn't access that source server. Make sure Mallow Bot is a member of it and can access its channel list.".into()
+                        }
+                        Ok(source_channels) => {
+                            let mut source: Vec<_> = source_channels.into_values().collect();
+                            source.sort_by_key(|channel| (channel.position, channel.id.get()));
+                            let mut category_map = std::collections::HashMap::new();
+                            let mut copied_categories = 0usize;
+                            let mut copied_channels = 0usize;
+                            let mut failed = 0usize;
+
+                            // Create categories first so their child channels can be placed inside them.
+                            for channel in source.iter().filter(|channel| channel.kind == ChannelType::Category) {
+                                let builder = CreateChannel::new(channel.name.clone()).kind(ChannelType::Category);
+                                match GuildId::new(guild_id).create_channel(http, builder).await {
+                                    Ok(created) => {
+                                        category_map.insert(channel.id, created.id);
+                                        copied_categories += 1;
+                                    }
+                                    Err(error) => {
+                                        warn!(%error, source_channel_id = channel.id.get(), "Could not copy source category");
+                                        failed += 1;
+                                    }
+                                }
+                            }
+
+                            for channel in source.iter().filter(|channel| channel.kind != ChannelType::Category) {
+                                let mut builder = CreateChannel::new(channel.name.clone()).kind(channel.kind);
+                                if let Some(parent_id) = channel.parent_id {
+                                    if let Some(new_parent) = category_map.get(&parent_id) {
+                                        builder = builder.category(*new_parent);
+                                    }
+                                }
+                                match GuildId::new(guild_id).create_channel(http, builder).await {
+                                    Ok(_) => copied_channels += 1,
+                                    Err(error) => {
+                                        warn!(%error, source_channel_id = channel.id.get(), "Could not copy source channel");
+                                        failed += 1;
+                                    }
+                                }
+                            }
+
+                            format!(
+                                "Channel copy finished from server `{source_id}`: **{copied_categories}** categories and **{copied_channels}** channels created.{} No messages or channel permissions were copied.",
+                                if failed > 0 { format!(" **{failed}** could not be created.") } else { String::new() }
+                            )
+                        }
+                    }
+                }
+            } else {
+                "Enter a valid source server ID (numbers only).".into()
             }
         }
         "say" => {
