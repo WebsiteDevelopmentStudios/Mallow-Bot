@@ -318,10 +318,7 @@ pub fn commands() -> Vec<CreateCommand> {
             "unban" => command.add_option(CreateCommandOption::new(CommandOptionType::String, "user_id", "Discord user ID to unban").required(true)),
             "server-copy" => command
                 .add_option(CreateCommandOption::new(CommandOptionType::String, "server_id", "Source server ID (bot must be in that server)").required(false))
-                .add_option(CreateCommandOption::new(CommandOptionType::String, "template_code", "Discord server template code or link").required(false))
-                .add_option(CreateCommandOption::new(CommandOptionType::Attachment, "screenshot", "Screenshot of the channel list to recreate (beta)").required(false))
-                .add_option(CreateCommandOption::new(CommandOptionType::Boolean, "delete_everything", "Delete existing channels/categories first (default: false)").required(false))
-                .add_option(CreateCommandOption::new(CommandOptionType::Boolean, "confirm_delete", "Confirm deletion of every existing channel/category").required(false)),
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "template_code", "Discord server template code or link").required(false)),
             "purge" => command.add_option(CreateCommandOption::new(CommandOptionType::Integer, "amount", "Number of messages to delete (1-100)").min_int_value(1).max_int_value(100).required(true)),
             "say" => command.add_option(CreateCommandOption::new(CommandOptionType::String, "message", "Text to post").required(true)),
             "dm" => command
@@ -1032,42 +1029,6 @@ fn pseudo_roll(max: u64) -> u64 {
     if max == 0 { 0 } else { rand::Rng::gen_range(&mut rand::thread_rng(), 0..max) }
 }
 
-async fn analyze_server_channel_screenshot(image_url: &str) -> Result<Vec<Value>, String> {
-    let api_key = std::env::var("OPENAI_API_KEY")
-        .map_err(|_| "Screenshot analysis is not configured yet. Set OPENAI_API_KEY in the bot host's environment.".to_string())?;
-    let request = reqwest::Client::new()
-        .post("https://api.openai.com/v1/chat/completions")
-        .bearer_auth(api_key)
-        .json(&json!({
-            "model": "gpt-4o-mini",
-            "temperature": 0,
-            "messages": [{
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": "Analyze this Discord server channel-list screenshot. Return ONLY valid JSON, no markdown, with this exact shape: {\"channels\":[{\"name\":\"rules\",\"type\":\"text\",\"category\":\"INFO\",\"position\":0}]}. Include visible category headers and channels in visual order. type must be one of category, text, voice, announcement, forum, stage. For category entries set type=category and category=null. For channels set category to the visible parent category name or null. Ignore server/member names and unread counts. Infer conservatively; do not invent hidden channels. Keep names exactly as visible."},
-                    {"type": "image_url", "image_url": {"url": image_url, "detail": "high"}}
-                ]
-            }]
-        }))
-        .send().await.map_err(|e| format!("Could not contact screenshot analysis service: {e}"))?;
-    if !request.status().is_success() {
-        let status = request.status();
-        let body = request.text().await.unwrap_or_default();
-        return Err(format!("Screenshot analysis failed (HTTP {status}): {}", body.chars().take(350).collect::<String>()));
-    }
-    let body: Value = request.json().await.map_err(|e| format!("Invalid screenshot analysis response: {e}"))?;
-    let text = body.pointer("/choices/0/message/content").and_then(Value::as_str)
-        .ok_or_else(|| "The screenshot analysis service returned no readable result.".to_string())?;
-    let text = text.trim();
-    let text = text.strip_prefix("\u0060\u0060\u0060json").or_else(|| text.strip_prefix("\u0060\u0060\u0060")).unwrap_or(text);
-    let text = text.strip_suffix("\u0060\u0060\u0060").unwrap_or(text).trim();
-    let parsed: Value = serde_json::from_str(text).map_err(|e| format!("Could not parse screenshot analysis: {e}"))?;
-    let channels = parsed.get("channels").and_then(Value::as_array).cloned()
-        .ok_or_else(|| "The screenshot did not contain a recognizable channel list.".to_string())?;
-    if channels.is_empty() { return Err("No channels or categories could be recognized in that screenshot.".into()); }
-    Ok(channels)
-}
-
 async fn respond(http: &Http, command: &CommandInteraction, content: String, ephemeral: bool, deferred: bool) {
     if deferred {
         let _ = command.edit_response(http, EditInteractionResponse::new().content(content)).await;
@@ -1186,98 +1147,10 @@ pub async fn handle(http: &Http, command: &CommandInteraction, store: &Community
             }).filter(|value| !value.is_empty());
             let source_raw = option_string("server_id");
             let template_raw = option_string("template_code");
-            let screenshot_url = command.data.options.iter().find_map(|option| {
-                if option.name == "screenshot" {
-                    if let CommandDataOptionValue::Attachment(attachment) = &option.value { Some(attachment.url.clone()) } else { None }
-                } else { None }
-            });
-            let delete_everything = command.data.options.iter().any(|option| option.name == "delete_everything" && matches!(&option.value, CommandDataOptionValue::Boolean(true)));
-            let confirm_delete = command.data.options.iter().any(|option| option.name == "confirm_delete" && matches!(&option.value, CommandDataOptionValue::Boolean(true)));
-            let input_count = source_raw.is_some() as u8 + template_raw.is_some() as u8 + screenshot_url.is_some() as u8;
             if !permitted {
                 "You need **Manage Channels** permission in this server to copy channels here.".into()
-            } else if input_count != 1 {
-                "Provide exactly one of **server_id**, **template_code**, or **screenshot**.".into()
-            } else if screenshot_url.is_some() && delete_everything && !confirm_delete {
-                match analyze_server_channel_screenshot(screenshot_url.as_deref().unwrap_or("")).await {
-                    Err(error) => error,
-                    Ok(detected) => {
-                        let existing_count = match GuildId::new(guild_id).channels(http).await {
-                            Ok(channels) => channels.len(),
-                            Err(error) => {
-                                warn!(%error, guild_id, "Could not preview channel deletion");
-                                let _ = respond(http, command, "I couldn't count the existing channels, so I won't proceed with a destructive preview.".into(), true, deferred).await;
-                                return true;
-                            }
-                        };
-                        let category_count = detected.iter().filter(|item| item.get("type").and_then(Value::as_str) == Some("category")).count();
-                        let channel_count = detected.len().saturating_sub(category_count);
-                        let names = detected.iter().filter_map(|item| item.get("name").and_then(Value::as_str))
-                            .take(30).collect::<Vec<_>>().join(", ");
-                        format!("**Preview — nothing has been changed yet.**\nThis will delete **{existing_count}** existing channels/categories, then create **{category_count}** categories and **{channel_count}** channels.\nDetected: {names}\n\nIf this looks right, re-run /server-copy with the same screenshot, delete_everything=true, and confirm_delete=true. Roles and server settings will not be deleted.")
-                    }
-                }
-            } else if let Some(image_url) = screenshot_url {
-                match analyze_server_channel_screenshot(&image_url).await {
-                    Err(error) => error,
-                    Ok(detected) => {
-                        let mut removed = 0usize;
-                        let mut remove_failed = 0usize;
-                        if delete_everything {
-                            let existing = match GuildId::new(guild_id).channels(http).await {
-                                Ok(existing) => existing,
-                                Err(error) => {
-                                    warn!(%error, guild_id, "Could not list channels before screenshot server copy");
-                                    let _ = respond(http, command, "I couldn't list the existing channels, so nothing was deleted. Check my permissions.".into(), true, deferred).await;
-                                    return true;
-                                }
-                            };
-                            for channel in existing.values() {
-                                match channel.delete(http).await {
-                                    Ok(_) => removed += 1,
-                                    Err(error) => { warn!(%error, channel_id = channel.id.get(), "Could not delete channel during screenshot server copy"); remove_failed += 1; }
-                                }
-                            }
-                        }
-                        let mut category_ids = std::collections::HashMap::<String, serenity::all::ChannelId>::new();
-                        let mut categories_created = 0usize;
-                        let mut channels_created = 0usize;
-                        let mut failed = 0usize;
-                        let mut sorted = detected.clone();
-                        sorted.sort_by_key(|item| item.get("position").and_then(Value::as_u64).unwrap_or(0));
-                        for item in sorted.iter().filter(|item| item.get("type").and_then(Value::as_str) == Some("category")) {
-                            let category_name = item.get("name").and_then(Value::as_str).unwrap_or("category").trim();
-                            if category_name.is_empty() { continue; }
-                            match GuildId::new(guild_id).create_channel(http, CreateChannel::new(category_name).kind(ChannelType::Category)).await {
-                                Ok(created) => { category_ids.insert(category_name.to_lowercase(), created.id); categories_created += 1; }
-                                Err(error) => { warn!(%error, category_name, "Could not create screenshot category"); failed += 1; }
-                            }
-                        }
-                        for item in sorted.iter().filter(|item| item.get("type").and_then(Value::as_str) != Some("category")) {
-                            let channel_name = item.get("name").and_then(Value::as_str).unwrap_or("").trim();
-                            if channel_name.is_empty() { continue; }
-                            let kind = match item.get("type").and_then(Value::as_str).unwrap_or("text") {
-                                "voice" => ChannelType::Voice,
-                                "announcement" => ChannelType::News,
-                                "forum" => ChannelType::Forum,
-                                "stage" => ChannelType::Stage,
-                                _ => ChannelType::Text,
-                            };
-                            let mut builder = CreateChannel::new(channel_name).kind(kind);
-                            if let Some(parent) = item.get("category").and_then(Value::as_str).and_then(|name| category_ids.get(&name.to_lowercase()).copied()) {
-                                builder = builder.category(parent);
-                            }
-                            match GuildId::new(guild_id).create_channel(http, builder).await {
-                                Ok(_) => channels_created += 1,
-                                Err(error) => { warn!(%error, channel_name, "Could not create screenshot channel"); failed += 1; }
-                            }
-                        }
-                        format!("Screenshot copy (beta) finished. Created **{categories_created}** categories and **{channels_created}** channels.{}{}{} Names, types, and grouping are AI estimates and may not perfectly match the screenshot.",
-                            if delete_everything { format!(" Deleted **{removed}** existing channels/categories.") } else { String::new() },
-                            if remove_failed > 0 { format!(" **{remove_failed}** existing items could not be deleted.") } else { String::new() },
-                            if failed > 0 { format!(" **{failed}** new items could not be created.") } else { String::new() })
-                    }
-                }
+            } else if source_raw.is_some() == template_raw.is_some() {
+                "Provide exactly one of **server_id** or **template_code**.".into()
             } else if let Some(raw_code) = template_raw {
                 let code = raw_code.trim_end_matches('/').rsplit('/').next().unwrap_or(&raw_code);
                 match reqwest::get(format!("https://discord.com/api/v10/guilds/templates/{code}")).await {
@@ -1430,7 +1303,7 @@ pub async fn handle(http: &Http, command: &CommandInteraction, store: &Community
                     "Enter a valid source server ID (numbers only).".into()
                 }
             } else {
-                "Provide a source server ID, template code, or screenshot.".into()
+                "Provide a source server ID or template code.".into()
             }
         }
         "say" => {
