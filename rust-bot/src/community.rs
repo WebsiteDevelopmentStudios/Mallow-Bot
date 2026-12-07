@@ -1206,7 +1206,8 @@ pub async fn handle(http: &Http, command: &CommandInteraction, store: &Community
                             Ok(channels) => channels.len(),
                             Err(error) => {
                                 warn!(%error, guild_id, "Could not preview channel deletion");
-                                0
+                                let _ = respond(http, command, "I couldn't count the existing channels, so I won't proceed with a destructive preview.".into(), true, deferred).await;
+                                return true;
                             }
                         };
                         let category_count = detected.iter().filter(|item| item.get("type").and_then(Value::as_str) == Some("category")).count();
