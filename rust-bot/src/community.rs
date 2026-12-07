@@ -1058,7 +1058,10 @@ async fn analyze_server_channel_screenshot(image_url: &str) -> Result<Vec<Value>
     let body: Value = request.json().await.map_err(|e| format!("Invalid screenshot analysis response: {e}"))?;
     let text = body.pointer("/choices/0/message/content").and_then(Value::as_str)
         .ok_or_else(|| "The screenshot analysis service returned no readable result.".to_string())?;
-    let parsed: Value = serde_json::from_str(text.trim()).map_err(|e| format!("Could not parse screenshot analysis: {e}"))?;
+    let text = text.trim();
+    let text = text.strip_prefix("\u0060\u0060\u0060json").or_else(|| text.strip_prefix("\u0060\u0060\u0060")).unwrap_or(text);
+    let text = text.strip_suffix("\u0060\u0060\u0060").unwrap_or(text).trim();
+    let parsed: Value = serde_json::from_str(text).map_err(|e| format!("Could not parse screenshot analysis: {e}"))?;
     let channels = parsed.get("channels").and_then(Value::as_array).cloned()
         .ok_or_else(|| "The screenshot did not contain a recognizable channel list.".to_string())?;
     if channels.is_empty() { return Err("No channels or categories could be recognized in that screenshot.".into()); }
@@ -1196,7 +1199,23 @@ pub async fn handle(http: &Http, command: &CommandInteraction, store: &Community
             } else if input_count != 1 {
                 "Provide exactly one of **server_id**, **template_code**, or **screenshot**.".into()
             } else if screenshot_url.is_some() && delete_everything && !confirm_delete {
-                "Deletion confirmation required. Re-run the command with the screenshot attached, delete_everything=true, and confirm_delete=true. This permanently deletes every existing channel and category first; roles and server settings remain.".into()
+                match analyze_server_channel_screenshot(screenshot_url.as_deref().unwrap_or("")).await {
+                    Err(error) => error,
+                    Ok(detected) => {
+                        let existing_count = match GuildId::new(guild_id).channels(http).await {
+                            Ok(channels) => channels.len(),
+                            Err(error) => {
+                                warn!(%error, guild_id, "Could not preview channel deletion");
+                                0
+                            }
+                        };
+                        let category_count = detected.iter().filter(|item| item.get("type").and_then(Value::as_str) == Some("category")).count();
+                        let channel_count = detected.len().saturating_sub(category_count);
+                        let names = detected.iter().filter_map(|item| item.get("name").and_then(Value::as_str))
+                            .take(30).collect::<Vec<_>>().join(", ");
+                        format!("**Preview — nothing has been changed yet.**\nThis will delete **{existing_count}** existing channels/categories, then create **{category_count}** categories and **{channel_count}** channels.\nDetected: {names}\n\nIf this looks right, re-run /server-copy with the same screenshot, delete_everything=true, and confirm_delete=true. Roles and server settings will not be deleted.")
+                    }
+                }
             } else if let Some(image_url) = screenshot_url {
                 match analyze_server_channel_screenshot(&image_url).await {
                     Err(error) => error,
