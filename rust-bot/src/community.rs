@@ -1077,7 +1077,7 @@ async fn respond(http: &Http, command: &CommandInteraction, content: String, eph
     }
 }
 
-pub async fn handle(http: &Http, command: &CommandInteraction, store: &CommunityStore, premium: &PremiumClient, cfg: &GuildConfig, deferred: bool) -> bool {
+pub async fn handle(http: &Http, http_owned: Arc<Http>, command: &CommandInteraction, store: &CommunityStore, premium: &PremiumClient, cfg: &GuildConfig, deferred: bool) -> bool {
     let Some(guild_id) = command.guild_id.map(|id| id.get()) else { return false };
     let user_id = command.user.id.get();
     let name = command.data.name.as_str();
@@ -1766,7 +1766,7 @@ pub async fn handle(http: &Http, command: &CommandInteraction, store: &Community
                         if let Err(error) = posted.react(http, ReactionType::Unicode("🎉".into())).await {
                             warn!(%error, message_id = posted.id.get(), "Could not add giveaway reaction");
                         }
-                        let http_clone = http.clone();
+                        let http_clone = http_owned.clone();
                         let channel_id = target;
                         let message_id = posted.id;
                         let prize_text = prize.chars().take(200).collect::<String>();
