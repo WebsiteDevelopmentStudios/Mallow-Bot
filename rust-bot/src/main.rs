@@ -601,6 +601,39 @@ async fn handle_command(http: &Http, command: &CommandInteraction, state: &BotSt
     }
     let voice_channel = if let Some(guild) = guild { state.music.voice_channel_for_user(guild, command.user.id.get()).await } else { None };
     let content = match command.data.name.as_str() {
+        "sync" => {
+            let permitted = command.member.as_ref()
+                .and_then(|member| member.permissions)
+                .map(|permissions| permissions.administrator())
+                .unwrap_or(false);
+            if !permitted {
+                "You need **Administrator** permission to refresh Mallow Bot commands.".to_string()
+            } else if let Some(guild_id) = guild {
+                match Command::set_global_commands(http, registered_global_commands()).await {
+                    Ok(synced) => {
+                        let guild_commands = registered_global_commands();
+                        match GuildId::new(guild_id).set_commands(http, guild_commands).await {
+                            Ok(_) => {
+                                let premium_names = ["embed", "preset-embed", "snipe", "sticky", "backup", "custom-command", "vanity", "premium-status"];
+                                let premium_count = synced.iter().filter(|item| premium_names.contains(&item.name.as_str())).count();
+                                let standard_count = synced.len().saturating_sub(premium_count);
+                                format!("Successfully refreshed this server and Mallow Bot's global slash commands. Registered {standard_count} standard commands and {premium_count} Premium commands. New commands should appear immediately in this server.")
+                            }
+                            Err(error) => {
+                                warn!(%error, guild_id, "Could not refresh this server's slash commands");
+                                "Global commands were refreshed, but I couldn't refresh this server's immediate command list. Check that I have **Use Application Commands** permission and try /sync again.".to_string()
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        warn!(%error, "Could not refresh global slash commands");
+                        "I couldn't refresh the slash commands. Check my application-command permissions and try again.".to_string()
+                    }
+                }
+            } else {
+                "Use /sync inside a server.".to_string()
+            }
+        },
         "chill-mode" => {
             if let Some(guild) = guild {
                 match state.music.toggle_chill_mode(guild).await { Ok(text) => text, Err(error) => format!("Chill Mode error: {error}") }
