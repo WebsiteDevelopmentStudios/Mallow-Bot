@@ -1606,7 +1606,7 @@ pub async fn handle(http: &Http, command: &CommandInteraction, store: &Community
                     if let Some(url) = option_text("thumbnail") { embed = embed.thumbnail(url); }
                     if let Some(url) = option_text("image") { embed = embed.image(url); }
                     if command.data.options.iter().any(|option| option.name == "timestamp" && matches!(&option.value, CommandDataOptionValue::Boolean(true))) {
-                        embed = embed.timestamp(chrono::Utc::now());
+                        embed = embed.timestamp(serenity::model::Timestamp::now());
                     }
                     for index in 1..=3 {
                         let name = option_text(&format!("field{index}_name"));
@@ -1685,7 +1685,7 @@ pub async fn handle(http: &Http, command: &CommandInteraction, store: &Community
                     }
                     if let Some(url) = preset.get("thumbnail").and_then(Value::as_str) { embed = embed.thumbnail(url); }
                     if let Some(url) = preset.get("image").and_then(Value::as_str) { embed = embed.image(url); }
-                    if preset.get("timestamp").and_then(Value::as_bool) == Some(true) { embed = embed.timestamp(chrono::Utc::now()); }
+                    if preset.get("timestamp").and_then(Value::as_bool) == Some(true) { embed = embed.timestamp(serenity::model::Timestamp::now()); }
                     for index in 1..=3 {
                         let field_name = format!("field{index}_name");
                         let field_value = format!("field{index}_value");
@@ -1772,7 +1772,7 @@ pub async fn handle(http: &Http, command: &CommandInteraction, store: &Community
                         let prize_text = prize.chars().take(200).collect::<String>();
                         tokio::spawn(async move {
                             tokio::time::sleep(std::time::Duration::from_secs(duration.saturating_mul(60))).await;
-                            match http_clone.get_reaction_users(channel_id, message_id, &ReactionType::Unicode("🎉".into()), Some(100), None).await {
+                            match http_clone.get_reaction_users(channel_id, message_id, &ReactionType::Unicode("🎉".into()), 100, None).await {
                                 Ok(users) => {
                                     let mut entrants = users.into_iter().filter(|user| !user.bot).collect::<Vec<_>>();
                                     let mut winners_found = Vec::new();
