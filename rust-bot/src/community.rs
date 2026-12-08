@@ -454,7 +454,7 @@ pub async fn handle_prefix(ctx: &Context, message: &Message, cfg: &GuildConfig, 
         "vibecheck" | "ship" | "fortune" | "wyr" => Some("fun"),
         "youtube" => Some("social"),
         "play" | "join" | "leave" | "pause" | "resume" | "skip" | "stop" | "queue" | "volume" | "lyrics" | "tts" => Some("music"),
-        "commands" | "help" | "update" | "uptime" | "sync" | "tos" | "terms" | "terms-of-service" | "say" | "countdown" | "ticket" | "ticket-panel" | "ticket-close" | "backup" | "embed" | "vanity" | "custom-command" | "premium-status" | "announcement" | "event" | "rules" | "autorole" | "reaction-role" => Some("utility"),
+        "commands" | "help" | "update" | "uptime" | "sync" | "tos" | "terms" | "terms-of-service" | "say" | "countdown" | "ticket" | "ticket-panel" | "ticket-close" | "backup" | "embed" | "preset-embed" | "vanity" | "custom-command" | "premium-status" | "announcement" | "event" | "rules" | "autorole" | "reaction-role" => Some("utility"),
         _ => None,
     };
     if cfg.disabled_commands.iter().any(|name| name == &command)
@@ -1100,7 +1100,7 @@ pub async fn handle(http: &Http, command: &CommandInteraction, store: &Community
         return true;
     }
     let starting = cfg.economy_config.get("starting_money").and_then(Value::as_i64).unwrap_or(100);
-    if matches!(name, "embed" | "snipe" | "sticky" | "backup" | "custom-command" | "vanity") && user_id != 1021068313071210498 {
+    if matches!(name, "embed" | "preset-embed" | "snipe" | "sticky" | "backup" | "custom-command" | "vanity") && user_id != 1021068313071210498 {
         let (banned, active, _) = premium.status(user_id).await;
         if banned {
             let _ = respond(http, command, "This account cannot use Mallow Bot.".into(), true, deferred).await;
