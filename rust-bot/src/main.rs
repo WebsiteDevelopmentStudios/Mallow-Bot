@@ -108,10 +108,7 @@ impl EventHandler for Handler {
         if let Err(err) = Command::set_global_commands(&ctx.http, registered_global_commands()).await {
             error!(%err, "Could not register global Mallow Bot commands");
         }
-        if let Err(err) = GuildId::new(1544628300217978932).set_commands(&ctx.http, community::bliss_commands()).await {
-            error!(%err, "Could not register Bliss SMP guild-only commands");
-        }
-    }
+}
 
     async fn guild_create(&self, ctx: DiscordContext, guild: Guild, _is_new: Option<bool>) {
         self.state.music.sync_guild_voice_states(&guild).await;
@@ -131,10 +128,7 @@ impl EventHandler for Handler {
         let mut guild_commands = vec![
             CreateCommand::new("player").description("Open the Mallow music control panel"),
         ];
-        if guild.id.get() == 1544628300217978932 {
-            guild_commands.extend(community::bliss_commands());
-        }
-        if let Err(error) = guild.id.set_commands(&ctx.http, guild_commands).await {
+if let Err(error) = guild.id.set_commands(&ctx.http, guild_commands).await {
             warn!(%error, guild_id = guild.id.get(), "Could not register guild-specific Mallow commands");
         }
     }
@@ -158,11 +152,8 @@ impl EventHandler for Handler {
         }
         let cfg = self.state.dashboard.guild_config(guild_id).await;
         let messages = &cfg.messages_config;
-        let is_bliss = guild_id == 1544628300217978932;
-        if !is_bliss && messages.get("welcome_enabled").and_then(|v| v.as_bool()) != Some(true) { return; }
-        let channel = if is_bliss { Some(1574137525583224963) } else {
-            messages.get("welcome_channel_id").and_then(|v| v.as_str()).and_then(|v| v.parse::<u64>().ok())
-        };
+        if messages.get("welcome_enabled").and_then(|v| v.as_bool()) != Some(true) { return; }
+        let channel = messages.get("welcome_channel_id").and_then(|v| v.as_str()).and_then(|v| v.parse::<u64>().ok());
         let Some(channel) = channel else { return };
         let guild = member.guild_id.to_partial_guild(&ctx.http).await.ok();
         let server = guild.as_ref().map(|g| g.name.as_str()).unwrap_or("the server");
@@ -171,26 +162,6 @@ impl EventHandler for Handler {
         let template = messages.get("welcome_message").and_then(|v| v.as_str()).unwrap_or("╭─〔 👤 **Welcomer** 〕─╮\n│ WELCOME {user} TO {server}!!\n│ we now have {member_count} members!!!\n╰──────────────────────────╯");
         let body = template.replace("{user}", &user).replace("{server}", server).replace("{member_count}", &count.to_string());
         let title = messages.get("welcome_title").and_then(|v| v.as_str()).unwrap_or("");
-        if is_bliss {
-            // Send the Bliss SMP banner as the first embed, with the welcome information directly below it.
-            let banner = CreateEmbed::new()
-                .image("https://raw.githubusercontent.com/WebsiteDevelopmentStudios/Mallow-Bot/main/Bliss%20smp%20banner.png");
-            let welcome = CreateEmbed::new()
-                .title("BLISS SMP • NEW MEMBER")
-                .description(format!("Welcome {user}! We're glad you've joined the realm. Get verified and jump into the adventure!"))
-                .field("GET SERVER ACCESS", "Head to <#1544630280118206496> and react to the rules message with 💎 to unlock the server.", false)
-                .field("FIND THE REALM CODE", "Once you're verified, the realm code is waiting in <#1544638277179678730>.", false)
-                .footer(serenity::builder::CreateEmbedFooter::new("BLISS SMP • Your adventure starts here"));
-            if let Err(error) = serenity::all::ChannelId::new(channel)
-                .send_message(&ctx.http, CreateMessage::new().add_embed(banner).add_embed(welcome))
-                .await
-            {
-                warn!(%error, guild_id, "Could not send Bliss SMP welcome banner");
-            }
-            return;
-        }
-        let mut embed = CreateEmbed::new().description(body.chars().take(4000).collect::<String>());
-        if !is_bliss && !title.is_empty() { embed = embed.title(title.chars().take(256).collect::<String>()); }
         let display_name = member.nick.as_deref().unwrap_or(&member.user.name);
         let image_url = messages.get("welcome_image_url").and_then(|v| v.as_str()).unwrap_or("https://raw.githubusercontent.com/WebsiteDevelopmentStudios/Mallow-Bot/main/dashboard/Welcome.png");
         let avatar_url = member.user.avatar_url().unwrap_or_else(|| "https://cdn.discordapp.com/embed/avatars/0.png".into());
@@ -744,23 +715,6 @@ async fn handle_command(http: &Http, command: &CommandInteraction, state: &BotSt
             else {
                 let guild_id = guild.unwrap();
                 let messages = &cfg.messages_config;
-                // Bliss SMP has its own branded welcome. Keep the test command in sync
-                // with the real member-join welcome instead of using the generic card.
-                if guild_id == 1544628300217978932 {
-                    let banner = CreateEmbed::new()
-                        .image("https://raw.githubusercontent.com/WebsiteDevelopmentStudios/Mallow-Bot/main/Bliss%20smp%20banner.png");
-                    let welcome = CreateEmbed::new()
-                        .title("BLISS SMP • NEW MEMBER")
-                        .description(format!("Welcome <@{}>! We're glad you've joined the realm. Get verified and jump into the adventure!", command.user.id.get()))
-                        .field("GET SERVER ACCESS", "Head to <#1544630280118206496> and react to the rules message with 💎 to unlock the server.", false)
-                        .field("FIND THE REALM CODE", "Once you're verified, the realm code is waiting in <#1544638277179678730>.", false)
-                        .footer(serenity::builder::CreateEmbedFooter::new("BLISS SMP • Your adventure starts here"));
-                    if command.channel_id.send_message(http, CreateMessage::new().add_embed(banner).add_embed(welcome)).await.is_ok() {
-                        "Bliss SMP welcome preview sent in this channel.".to_string()
-                    } else {
-                        "I couldn't send the Bliss SMP welcome preview. Check my channel permissions.".to_string()
-                    }
-                } else {
                 let cached_guild = state.discord_cache.read().await.clone()
                     .and_then(|cache| cache.guild(GuildId::new(guild_id))
                         .map(|cached| (cached.member_count, cached.name.clone())));
@@ -794,7 +748,6 @@ async fn handle_command(http: &Http, command: &CommandInteraction, state: &BotSt
                         "Welcome preview sent in this channel (fallback image mode).".to_string()
                     } else { "I couldn't send the welcome preview. Check my channel permissions.".to_string() }
                 }
-                }
             }
         },
         "ping" => "Pong! The Rust process is responsive.".to_string(),
@@ -817,10 +770,7 @@ async fn handle_command(http: &Http, command: &CommandInteraction, state: &BotSt
                         let mut guild_commands = vec![
                             CreateCommand::new("player").description("Open the Mallow music control panel"),
                         ];
-                        if guild.get() == 1544628300217978932 {
-                            guild_commands.extend(community::bliss_commands());
-                        }
-                        match guild.set_commands(http, guild_commands).await {
+match guild.set_commands(http, guild_commands).await {
                             Ok(_) => "Global commands refreshed; /player is now registered for this server.".into(),
                             Err(error) => format!("Global commands were refreshed, but /player could not be registered for this server: {error}"),
                         }
@@ -829,7 +779,7 @@ async fn handle_command(http: &Http, command: &CommandInteraction, state: &BotSt
                 }
             } else { "Use this command in a server.".into() }
         },
-        "commands" => "**MUSIC**\n/play, /join, /leave, /pause, /resume, /skip, /queue, /player, /volume, /lyrics, /stop, /tts, /chill-mode.\n\n**COMMUNITY**\nXP, leaderboards, Mallow Coins, daily rewards, work, pay, rob, and games.\n\n**FUN**\nVibecheck, ship, fortune, and Would You Rather.\n\n**SERVER & MODERATION**\nRules, welcome cards, autorole, reaction roles, announcements, events, tickets, purge, and utilities.\n\n**PREMIUM**\nCustom embeds, snipe, sticky messages, backups, custom commands, vanity, and Premium status.".to_string(),
+        "commands" => "**MUSIC**\n/play, /join, /leave, /pause, /resume, /skip, /queue, /player, /volume, /lyrics, /stop, /tts, /chill-mode.\n\n**COMMUNITY**\nXP, leaderboards, Mallow Coins, daily rewards, work, pay, rob, and games.\n\n**FUN**\nVibecheck, ship, fortune, and Would You Rather.\n\n**SERVER & MODERATION**\nRules, welcome cards, autorole, reaction roles, tickets, purge, and utilities.\n\n**PREMIUM**\nCustom embeds, snipe, sticky messages, backups, custom commands, vanity, and Premium status.".to_string(),
         "tos" => include_str!("../../TERMS_OF_SERVICE.md").chars().take(1900).collect::<String>(),
         _ => format!("The /{} command is not available.", command.data.name),
     };
