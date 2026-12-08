@@ -1058,7 +1058,7 @@ fn spawn_github_update_watcher(http: Arc<Http>, store: community::CommunityStore
                                     }
                                 }
                             }
-                            store.set_record("github_update_watch", "mallow_bot_main_sha", Some(json!(sha)));
+                            store.set_record("github_update_watch", "mallow_bot_main_sha", Some(serde_json::json!(sha)));
                         }
                     }
                     Err(error) => warn!(%error, "Could not parse GitHub Mallow-Bot commit response"),
