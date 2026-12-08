@@ -393,15 +393,6 @@ pub fn commands() -> Vec<CreateCommand> {
                 .add_option(CreateCommandOption::new(CommandOptionType::Role, "verified_role", "Existing role to use when make_verified_role is false").required(false))
                 .add_option(CreateCommandOption::new(CommandOptionType::String, "role_color", "Role color name or hex code, e.g. blue or #5865F2").required(false))
                 .add_option(CreateCommandOption::new(CommandOptionType::String, "role_name", "New verified role name (defaults to Verified)").required(false)),
-            "announcement" => command
-                .add_option(CreateCommandOption::new(CommandOptionType::Integer, "date", "Days from today").required(true).add_int_choice("Today", 0).add_int_choice("Tomorrow", 1).add_int_choice("In 2 days", 2).add_int_choice("In 3 days", 3).add_int_choice("In 1 week", 7).add_int_choice("In 2 weeks", 14).add_int_choice("In 1 month", 30))
-                .add_option(CreateCommandOption::new(CommandOptionType::Integer, "time", "Minutes from now").required(true).add_int_choice("In 5 minutes", 5).add_int_choice("In 15 minutes", 15).add_int_choice("In 30 minutes", 30).add_int_choice("In 1 hour", 60).add_int_choice("In 2 hours", 120).add_int_choice("In 6 hours", 360).add_int_choice("In 12 hours", 720).add_int_choice("In 24 hours", 1440))
-                .add_option(CreateCommandOption::new(CommandOptionType::String, "news", "Announcement text").required(true)),
-            "event" => command
-                .add_option(CreateCommandOption::new(CommandOptionType::String, "name", "Event name").required(true))
-                .add_option(CreateCommandOption::new(CommandOptionType::Integer, "date", "Days from today").required(true).add_int_choice("Today", 0).add_int_choice("Tomorrow", 1).add_int_choice("In 2 days", 2).add_int_choice("In 3 days", 3).add_int_choice("In 1 week", 7).add_int_choice("In 2 weeks", 14).add_int_choice("In 1 month", 30))
-                .add_option(CreateCommandOption::new(CommandOptionType::Integer, "time", "Minutes from now").required(true).add_int_choice("In 5 minutes", 5).add_int_choice("In 15 minutes", 15).add_int_choice("In 30 minutes", 30).add_int_choice("In 1 hour", 60).add_int_choice("In 2 hours", 120).add_int_choice("In 6 hours", 360).add_int_choice("In 12 hours", 720).add_int_choice("In 24 hours", 1440))
-                .add_option(CreateCommandOption::new(CommandOptionType::String, "prize", "Optional event prize").required(false)),
             "reaction-role" => command
                 .add_option(CreateCommandOption::new(CommandOptionType::String, "action", "Create, add, remove, or list").required(true).add_string_choice("Create", "create").add_string_choice("Add", "add").add_string_choice("Remove", "remove").add_string_choice("List", "list"))
                 .add_option(CreateCommandOption::new(CommandOptionType::Channel, "channel", "Panel channel").required(false))
@@ -413,30 +404,6 @@ pub fn commands() -> Vec<CreateCommand> {
             _ => command,
         }
     }).collect()
-}
-
-pub fn bliss_commands() -> Vec<CreateCommand> {
-    let date = || CreateCommandOption::new(CommandOptionType::Integer, "date", "Days from today")
-        .required(true)
-        .add_int_choice("Today", 0).add_int_choice("Tomorrow", 1)
-        .add_int_choice("In 2 days", 2).add_int_choice("In 3 days", 3)
-        .add_int_choice("In 1 week", 7).add_int_choice("In 2 weeks", 14)
-        .add_int_choice("In 1 month", 30);
-    let time = || CreateCommandOption::new(CommandOptionType::Integer, "time", "Minutes from now")
-        .required(true)
-        .add_int_choice("In 5 minutes", 5).add_int_choice("In 15 minutes", 15)
-        .add_int_choice("In 30 minutes", 30).add_int_choice("In 1 hour", 60)
-        .add_int_choice("In 2 hours", 120).add_int_choice("In 6 hours", 360)
-        .add_int_choice("In 12 hours", 720).add_int_choice("In 24 hours", 1440);
-    vec![
-        CreateCommand::new("announcement").description("Post a Bliss SMP announcement")
-            .add_option(date()).add_option(time())
-            .add_option(CreateCommandOption::new(CommandOptionType::String, "news", "Announcement text").required(true)),
-        CreateCommand::new("event").description("Post a Bliss SMP event")
-            .add_option(CreateCommandOption::new(CommandOptionType::String, "name", "Event name").required(true))
-            .add_option(date()).add_option(time())
-            .add_option(CreateCommandOption::new(CommandOptionType::String, "prize", "Optional event prize").required(false)),
-    ]
 }
 
 pub async fn handle_prefix(ctx: &Context, message: &Message, cfg: &GuildConfig, store: &CommunityStore, music: &MusicManager, premium: &PremiumClient, started: Instant) -> bool {
@@ -454,7 +421,7 @@ pub async fn handle_prefix(ctx: &Context, message: &Message, cfg: &GuildConfig, 
         "vibecheck" | "ship" | "fortune" | "wyr" => Some("fun"),
         "youtube" => Some("social"),
         "play" | "join" | "leave" | "pause" | "resume" | "skip" | "stop" | "queue" | "volume" | "lyrics" | "tts" => Some("music"),
-        "commands" | "help" | "update" | "uptime" | "sync" | "tos" | "terms" | "terms-of-service" | "say" | "countdown" | "ticket" | "ticket-panel" | "ticket-close" | "backup" | "embed" | "preset-embed" | "vanity" | "custom-command" | "premium-status" | "announcement" | "event" | "rules" | "autorole" | "reaction-role" => Some("utility"),
+        "commands" | "help" | "update" | "uptime" | "sync" | "tos" | "terms" | "terms-of-service" | "say" | "countdown" | "ticket" | "ticket-panel" | "ticket-close" | "backup" | "embed" | "preset-embed" | "vanity" | "custom-command" | "premium-status" | "rules" | "autorole" | "reaction-role" => Some("utility"),
         _ => None,
     };
     if cfg.disabled_commands.iter().any(|name| name == &command)
@@ -708,10 +675,7 @@ pub async fn handle_prefix(ctx: &Context, message: &Message, cfg: &GuildConfig, 
                         // commands become available immediately instead of waiting for
                         // Discord's global-command propagation window.
                         let mut guild_commands = crate::registered_global_commands();
-                        if guild_id == 1544628300217978932 {
-                            guild_commands.extend(bliss_commands());
-                        }
-                        let guild_result = guild.set_commands(&ctx.http, guild_commands).await;
+let guild_result = guild.set_commands(&ctx.http, guild_commands).await;
                         if guild_result.is_err() {
                             "I could not fully reset this server's duplicate commands. Check my application-command permissions and try again.".into()
                         } else {
@@ -1092,7 +1056,7 @@ pub async fn handle(http: &Http, http_owned: Arc<Http>, command: &CommandInterac
         "youtube" => Some("social"),
         "dm" | "set-log" | "ban" | "unban" | "purge" | "snipe" | "sticky" | "rule" | "autorole" | "reaction-role" => Some("moderation"),
         "play" | "join" | "leave" | "pause" | "resume" | "skip" | "stop" | "queue" | "volume" | "lyrics" => Some("music"),
-        "uptime" | "update" | "commands" | "sync" | "tos" | "say" | "ticket" | "ticket-panel" | "ticket-close" | "backup" | "server-copy" | "embed" | "preset-embed" | "poll" | "giveaway" | "custom-command" | "vanity" | "premium-status" | "announcement" | "event" => Some("utility"),
+        "uptime" | "update" | "commands" | "sync" | "tos" | "say" | "ticket" | "ticket-panel" | "ticket-close" | "backup" | "server-copy" | "embed" | "preset-embed" | "poll" | "giveaway" | "custom-command" | "vanity" | "premium-status" => Some("utility"),
         _ => None,
     };
     if feature.and_then(|key| cfg.features.get(key).and_then(Value::as_bool)).unwrap_or(true) == false {
@@ -2025,51 +1989,6 @@ pub async fn handle(http: &Http, http_owned: Arc<Http>, command: &CommandInterac
                         } else { "Provide the panel message ID.".into() }
                     }
                     _ => "Choose Create, Add, Remove, or List.".into()
-                }
-            }
-        }
-        "announcement" | "event" => {
-            let permitted = command.member.as_ref().and_then(|member| member.permissions).map(|p| p.manage_messages()).unwrap_or(false);
-            if guild_id != 1544628300217978932 { "This command is only available in Bliss SMP.".into() }
-            else if !permitted { "You need Manage Messages permission to publish Bliss SMP announcements.".into() }
-            else {
-                let days = command.data.options.iter().find_map(|o| if o.name == "date" { if let CommandDataOptionValue::Integer(v) = &o.value { Some(*v) } else { None } } else { None }).unwrap_or(0).max(0) as u64;
-                let minutes = command.data.options.iter().find_map(|o| if o.name == "time" { if let CommandDataOptionValue::Integer(v) = &o.value { Some(*v) } else { None } } else { None }).unwrap_or(5).max(0) as u64;
-                let timestamp = now_seconds() + days * 86_400 + minutes * 60;
-                let channel = serenity::all::ChannelId::new(1544630281485549589);
-                if name == "announcement" {
-                    let news = command.data.options.iter().find_map(|o| if o.name == "news" { if let CommandDataOptionValue::String(v) = &o.value { Some(v.as_str()) } else { None } } else { None }).unwrap_or("");
-                    if news.trim().is_empty() || news.len() > 1500 { "Announcement text must be between 1 and 1,500 characters.".into() }
-                    else {
-                        let embed = CreateEmbed::new().title("BLISS SMP ANNOUNCEMENT")
-                            .description(format!("━━━━━━━━━━━━━━━━━━━━━━\n\n{}\n\n━━━━━━━━━━━━━━━━━━━━━━", news.trim()))
-                            .field("Date", format!("<t:{timestamp}:D>"), true)
-                            .field("Time", format!("<t:{timestamp}:t>\n<t:{timestamp}:R>"), true)
-                            .field("Realm Code", "Find the code in <#1544638277179678730>", false)
-                            .field("Want to join?", "React to this announcement with 💎 if you're joining!", false)
-                            .footer(serenity::builder::CreateEmbedFooter::new("BLISS SMP • Community Announcement"));
-                        match channel.send_message(http, CreateMessage::new().embeds(branded_embeds(embed))).await {
-                            Ok(posted) => { let _ = channel.create_reaction(http, posted.id, ReactionType::Unicode("💎".into())).await; "Bliss SMP announcement posted.".into() }
-                            Err(_) => "I couldn't publish the announcement. Check my channel permissions.".into()
-                        }
-                    }
-                } else {
-                    let event_name = command.data.options.iter().find_map(|o| if o.name == "name" { if let CommandDataOptionValue::String(v) = &o.value { Some(v.as_str()) } else { None } } else { None }).unwrap_or("");
-                    let prize = command.data.options.iter().find_map(|o| if o.name == "prize" { if let CommandDataOptionValue::String(v) = &o.value { Some(v.as_str()) } else { None } } else { None }).filter(|v| !v.trim().is_empty()).unwrap_or("No prize announced");
-                    if event_name.trim().is_empty() || event_name.len() > 150 { "Event name must be between 1 and 150 characters.".into() }
-                    else {
-                        let embed = CreateEmbed::new().title("BLISS SMP EVENT")
-                            .description(format!("━━━━━━━━━━━━━━━━━━━━━━\n\n**{}**\n\n━━━━━━━━━━━━━━━━━━━━━━", event_name.trim()))
-                            .field("Date", format!("<t:{timestamp}:D>"), true)
-                            .field("Time", format!("<t:{timestamp}:t>\n<t:{timestamp}:R>"), true)
-                            .field("Prize", prize, false)
-                            .field("How to join", "React to this event with 🎪 to enter!", false)
-                            .footer(serenity::builder::CreateEmbedFooter::new("BLISS SMP • Community Event"));
-                        match channel.send_message(http, CreateMessage::new().embeds(branded_embeds(embed))).await {
-                            Ok(posted) => { let _ = channel.create_reaction(http, posted.id, ReactionType::Unicode("🎪".into())).await; "Bliss SMP event posted.".into() }
-                            Err(_) => "I couldn't publish the event. Check my channel permissions.".into()
-                        }
-                    }
                 }
             }
         }
