@@ -337,8 +337,37 @@ pub fn commands() -> Vec<CreateCommand> {
             "embed" => command
                 .add_option(CreateCommandOption::new(CommandOptionType::String, "title", "Embed title").required(true))
                 .add_option(CreateCommandOption::new(CommandOptionType::String, "description", "Embed text").required(true))
-                .add_option(CreateCommandOption::new(CommandOptionType::String, "color", "Hex color such as #8B5CF6").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "color", "Hex color such as #5865F2").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "url", "Clickable title URL").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "author", "Author label").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "author_icon", "Author icon URL").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "footer", "Footer text").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "footer_icon", "Footer icon URL").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "thumbnail", "Small image shown in the corner").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "image", "Main embed image").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "top_banner", "Top banner image URL (leave empty for default)").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "bottom_banner", "Bottom banner image URL (leave empty for default)").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "field1_name", "Optional field 1 heading").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "field1_value", "Optional field 1 text").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "field2_name", "Optional field 2 heading").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "field2_value", "Optional field 2 text").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "field3_name", "Optional field 3 heading").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "field3_value", "Optional field 3 text").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::Boolean, "timestamp", "Show the current timestamp").required(false))
                 .add_option(CreateCommandOption::new(CommandOptionType::Channel, "channel", "Where to send the embed").required(false)),
+            "poll" => command
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "question", "What are people voting on?").required(true))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "option1", "First option").required(true))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "option2", "Second option").required(true))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "option3", "Third option (optional)").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "option4", "Fourth option (optional)").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "option5", "Fifth option (optional)").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::Channel, "channel", "Where to post the poll").required(false)),
+            "giveaway" => command
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "prize", "What is being given away?").required(true))
+                .add_option(CreateCommandOption::new(CommandOptionType::Integer, "duration", "Giveaway duration in minutes").min_int_value(1).max_int_value(10080).required(true))
+                .add_option(CreateCommandOption::new(CommandOptionType::Integer, "winners", "Number of winners (1-10)").min_int_value(1).max_int_value(10).required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::Channel, "channel", "Where to host the giveaway").required(false)),
             "vibecheck" => command.add_option(CreateCommandOption::new(CommandOptionType::User, "member", "Who should get their vibe checked? Leave empty for yourself.").required(false)),
             "ship" => command.add_option(CreateCommandOption::new(CommandOptionType::User, "member", "The other half of this pairing").required(true)),
             "custom-command" => command
@@ -1545,20 +1574,139 @@ pub async fn handle(http: &Http, command: &CommandInteraction, store: &Community
                 });
                 let title = option_text("title").unwrap_or("Mallow Bot");
                 let description = option_text("description").unwrap_or("");
-                let color_text = option_text("color").unwrap_or("#8B5CF6").trim_start_matches('#');
+                let color_text = option_text("color").unwrap_or("#5865F2").trim_start_matches('#');
                 let color = u32::from_str_radix(color_text, 16).ok().filter(|value| *value <= 0xFFFFFF);
-                if color.is_none() { "Use a valid hex color such as #8B5CF6.".into() }
+                if color.is_none() { "Use a valid 6-digit hex color such as #5865F2.".into() }
                 else {
                     let target = command.data.options.iter().find_map(|option| {
                         if option.name == "channel" { if let CommandDataOptionValue::Channel(id) = &option.value { Some(*id) } else { None } } else { None }
                     }).unwrap_or(command.channel_id);
-                    let embed = CreateEmbed::new().title(title.chars().take(256).collect::<String>())
+                    let mut embed = CreateEmbed::new().title(title.chars().take(256).collect::<String>())
                         .description(description.chars().take(4000).collect::<String>())
                         .colour(serenity::all::Colour::new(color.unwrap()));
-                    match target.send_message(http, CreateMessage::new().embeds(branded_embeds(embed))).await {
-                        Ok(_) => format!("Embed sent to <#{target}>."),
-                        Err(_) => "I couldn't send the embed. Check my channel permissions.".into()
+                    if let Some(url) = option_text("url") { embed = embed.url(url); }
+                    if let Some(author) = option_text("author") {
+                        let mut builder = serenity::builder::CreateEmbedAuthor::new(author);
+                        if let Some(icon) = option_text("author_icon") { builder = builder.icon_url(icon); }
+                        embed = embed.author(builder);
                     }
+                    if let Some(footer) = option_text("footer") {
+                        let mut builder = serenity::builder::CreateEmbedFooter::new(footer);
+                        if let Some(icon) = option_text("footer_icon") { builder = builder.icon_url(icon); }
+                        embed = embed.footer(builder);
+                    }
+                    if let Some(url) = option_text("thumbnail") { embed = embed.thumbnail(url); }
+                    if let Some(url) = option_text("image") { embed = embed.image(url); }
+                    if command.data.options.iter().any(|option| option.name == "timestamp" && matches!(&option.value, CommandDataOptionValue::Boolean(true))) {
+                        embed = embed.timestamp(chrono::Utc::now());
+                    }
+                    for index in 1..=3 {
+                        let name = option_text(&format!("field{index}_name"));
+                        let value = option_text(&format!("field{index}_value"));
+                        if let (Some(name), Some(value)) = (name, value) {
+                            embed = embed.field(name.chars().take(256).collect::<String>(), value.chars().take(1024).collect::<String>(), false);
+                        }
+                    }
+                    let top = option_text("top_banner").unwrap_or(EMBED_TOP);
+                    let bottom = option_text("bottom_banner").unwrap_or(EMBED_BOTTOM);
+                    let mut embeds = Vec::new();
+                    if !top.trim().is_empty() { embeds.push(CreateEmbed::new().image(top)); }
+                    embeds.push(embed);
+                    if !bottom.trim().is_empty() { embeds.push(CreateEmbed::new().image(bottom)); }
+                    match target.send_message(http, CreateMessage::new().embeds(embeds)).await {
+                        Ok(_) => format!("Custom embed sent to <#{target}>."),
+                        Err(error) => { warn!(%error, "Could not send custom embed"); "I couldn't send the embed. Check the image URLs and my channel permissions.".into() }
+                    }
+                }
+            }
+        }
+        "poll" => {
+            let option_text = |name: &str| command.data.options.iter().find_map(|option| {
+                if option.name == name { if let CommandDataOptionValue::String(value) = &option.value { Some(value.as_str()) } else { None } } else { None }
+            });
+            let question = option_text("question").unwrap_or("Poll");
+            let choices = ["option1", "option2", "option3", "option4", "option5"].iter()
+                .filter_map(|name| option_text(name).map(str::trim).filter(|value| !value.is_empty()))
+                .collect::<Vec<_>>();
+            if choices.len() < 2 { "A poll needs at least two options.".into() }
+            else {
+                let target = command.data.options.iter().find_map(|option| {
+                    if option.name == "channel" { if let CommandDataOptionValue::Channel(id) = &option.value { Some(*id) } else { None } } else { None }
+                }).unwrap_or(command.channel_id);
+                let emojis = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣"];
+                let body = choices.iter().enumerate().map(|(i, choice)| format!("{}  {}", emojis[i], choice.chars().take(180).collect::<String>())).collect::<Vec<_>>().join("\n");
+                let poll_embed = CreateEmbed::new().title(question.chars().take(256).collect::<String>())
+                    .description(body).colour(serenity::all::Colour::new(0x5865F2))
+                    .footer(serenity::builder::CreateEmbedFooter::new(format!("Poll by {}", command.user.name)));
+                match target.send_message(http, CreateMessage::new().embeds(branded_embeds(poll_embed))).await {
+                    Ok(posted) => {
+                        for emoji in emojis.iter().take(choices.len()) {
+                            if let Err(error) = posted.react(http, ReactionType::Unicode((*emoji).to_string())).await {
+                                warn!(%error, message_id = posted.id.get(), "Could not add poll reaction");
+                            }
+                        }
+                        format!("Poll posted in <#{target}>. Vote by reacting with the matching number.")
+                    }
+                    Err(error) => { warn!(%error, "Could not post poll"); "I couldn't post the poll. Check my channel permissions.".into() }
+                }
+            }
+        }
+        "giveaway" => {
+            let permitted = command.member.as_ref().and_then(|member| member.permissions).map(|p| p.manage_guild()).unwrap_or(false);
+            if !permitted { "You need Manage Server permission to start a giveaway.".into() }
+            else {
+                let prize = command.data.options.iter().find_map(|option| {
+                    if option.name == "prize" { if let CommandDataOptionValue::String(value) = &option.value { Some(value.as_str()) } else { None } } else { None }
+                }).unwrap_or("Mystery prize");
+                let duration = command.data.options.iter().find_map(|option| {
+                    if option.name == "duration" { if let CommandDataOptionValue::Integer(value) = &option.value { Some(*value as u64) } else { None } } else { None }
+                }).unwrap_or(60);
+                let winners = command.data.options.iter().find_map(|option| {
+                    if option.name == "winners" { if let CommandDataOptionValue::Integer(value) = &option.value { Some((*value).clamp(1, 10) as usize) } else { None } } else { None }
+                }).unwrap_or(1);
+                let target = command.data.options.iter().find_map(|option| {
+                    if option.name == "channel" { if let CommandDataOptionValue::Channel(id) = &option.value { Some(*id) } else { None } } else { None }
+                }).unwrap_or(command.channel_id);
+                let end_time = chrono::Utc::now() + chrono::Duration::minutes(duration as i64);
+                let giveaway_embed = CreateEmbed::new().title("🎉 GIVEAWAY 🎉")
+                    .description(format!("**Prize:** {}\nReact with 🎉 to enter!\n**Winners:** {}\n**Ends:** <t:{}:R>", prize.chars().take(200).collect::<String>(), winners, end_time.timestamp()))
+                    .colour(serenity::all::Colour::new(0xF1C40F))
+                    .footer(serenity::builder::CreateEmbedFooter::new(format!("Hosted by {}", command.user.name)));
+                match target.send_message(http, CreateMessage::new().embeds(branded_embeds(giveaway_embed))).await {
+                    Ok(posted) => {
+                        if let Err(error) = posted.react(http, ReactionType::Unicode("🎉".into())).await {
+                            warn!(%error, message_id = posted.id.get(), "Could not add giveaway reaction");
+                        }
+                        let http_clone = http.clone();
+                        let channel_id = target;
+                        let message_id = posted.id;
+                        let prize_text = prize.chars().take(200).collect::<String>();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_secs(duration.saturating_mul(60))).await;
+                            match http_clone.get_reaction_users(channel_id, message_id, &ReactionType::Unicode("🎉".into()), Some(100), None).await {
+                                Ok(users) => {
+                                    let mut entrants = users.into_iter().filter(|user| !user.bot).collect::<Vec<_>>();
+                                    let mut winners_found = Vec::new();
+                                    while !entrants.is_empty() && winners_found.len() < winners {
+                                        let index = rand::Rng::gen_range(&mut rand::thread_rng(), 0..entrants.len());
+                                        winners_found.push(entrants.swap_remove(index));
+                                    }
+                                    let announcement = if winners_found.is_empty() {
+                                        format!("The giveaway for **{prize_text}** ended, but nobody entered.")
+                                    } else {
+                                        format!("🎉 Giveaway ended! Winner{} of **{prize_text}**: {}", if winners_found.len() == 1 { "" } else { "s" }, winners_found.iter().map(|user| format!("<@{}>", user.id.get())).collect::<Vec<_>>().join(", "))
+                                    };
+                                    let _ = channel_id.say(&http_clone, announcement).await;
+                                }
+                                Err(error) => {
+                                    warn!(%error, message_id = message_id.get(), "Could not retrieve giveaway entrants");
+                                    let _ = channel_id.say(&http_clone, format!("The giveaway for **{prize_text}** has ended, but I couldn't retrieve entrants to draw a winner.")).await;
+                                }
+                            }
+                        });
+                        format!("Giveaway posted in <#{target}>. It will end in {duration} minute(s).")
+                    }
+                    Err(error) => { warn!(%error, "Could not post giveaway"); "I couldn't post the giveaway. Check my channel permissions.".into() }
                 }
             }
         }
