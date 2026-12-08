@@ -293,6 +293,7 @@ pub fn commands() -> Vec<CreateCommand> {
         ("autorole", "Configure automatic member roles"),
         ("reaction-role", "Configure reaction role panels"),
                 ("embed", "Create and send a custom embed (Premium)"),
+        ("preset-embed", "Create an embed from a saved preset"),
         ("snipe", "Show the most recently deleted message (Premium)"),
         ("sticky", "Set or clear a sticky message (Premium)"),
         ("backup", "Export this server's roles and channel layout (Premium)"),
@@ -354,6 +355,13 @@ pub fn commands() -> Vec<CreateCommand> {
                 .add_option(CreateCommandOption::new(CommandOptionType::String, "field3_name", "Optional field 3 heading").required(false))
                 .add_option(CreateCommandOption::new(CommandOptionType::String, "field3_value", "Optional field 3 text").required(false))
                 .add_option(CreateCommandOption::new(CommandOptionType::Boolean, "timestamp", "Show the current timestamp").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::Channel, "channel", "Where to send the embed").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::Boolean, "save_preset", "Save these settings as a reusable preset").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "preset_name", "Preset name (leave empty for an automatic number 1-9999)").required(false)),
+            "preset-embed" => command
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "preset_name", "Name or number of the saved preset").required(true))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "title", "Override the preset title").required(false))
+                .add_option(CreateCommandOption::new(CommandOptionType::String, "description", "Override the preset description").required(false))
                 .add_option(CreateCommandOption::new(CommandOptionType::Channel, "channel", "Where to send the embed").required(false)),
             "poll" => command
                 .add_option(CreateCommandOption::new(CommandOptionType::String, "question", "What are people voting on?").required(true))
@@ -1084,7 +1092,7 @@ pub async fn handle(http: &Http, command: &CommandInteraction, store: &Community
         "youtube" => Some("social"),
         "dm" | "set-log" | "ban" | "unban" | "purge" | "snipe" | "sticky" | "rule" | "autorole" | "reaction-role" => Some("moderation"),
         "play" | "join" | "leave" | "pause" | "resume" | "skip" | "stop" | "queue" | "volume" | "lyrics" => Some("music"),
-        "uptime" | "update" | "commands" | "sync" | "tos" | "say" | "ticket" | "ticket-panel" | "ticket-close" | "backup" | "server-copy" | "embed" | "poll" | "giveaway" | "custom-command" | "vanity" | "premium-status" | "announcement" | "event" => Some("utility"),
+        "uptime" | "update" | "commands" | "sync" | "tos" | "say" | "ticket" | "ticket-panel" | "ticket-close" | "backup" | "server-copy" | "embed" | "preset-embed" | "poll" | "giveaway" | "custom-command" | "vanity" | "premium-status" | "announcement" | "event" => Some("utility"),
         _ => None,
     };
     if feature.and_then(|key| cfg.features.get(key).and_then(Value::as_bool)).unwrap_or(true) == false {
@@ -1609,15 +1617,96 @@ pub async fn handle(http: &Http, command: &CommandInteraction, store: &Community
                     }
                     let top = option_text("top_banner").unwrap_or(EMBED_TOP);
                     let bottom = option_text("bottom_banner").unwrap_or(EMBED_BOTTOM);
+                    let save_preset = command.data.options.iter().any(|option| option.name == "save_preset" && matches!(&option.value, CommandDataOptionValue::Boolean(true)));
+                    let preset_name_input = option_text("preset_name").map(str::trim).filter(|value| !value.is_empty());
+                    let mut saved_as: Option<String> = None;
+                    if save_preset {
+                        let preset_name = if let Some(value) = preset_name_input {
+                            value.chars().take(80).collect::<String>()
+                        } else {
+                            (1..=9999).map(|number| number.to_string()).find(|number| store.record("embed_presets", &format!("{guild_id}:{number}")).is_none()).unwrap_or_default()
+                        };
+                        if !preset_name.is_empty() {
+                            let mut preset = json!({
+                                "title": title, "description": description, "color": color.unwrap(),
+                                "url": option_text("url"), "author": option_text("author"), "author_icon": option_text("author_icon"),
+                                "footer": option_text("footer"), "footer_icon": option_text("footer_icon"),
+                                "thumbnail": option_text("thumbnail"), "image": option_text("image"),
+                                "top_banner": top, "bottom_banner": bottom,
+                                "timestamp": command.data.options.iter().any(|option| option.name == "timestamp" && matches!(&option.value, CommandDataOptionValue::Boolean(true)))
+                            });
+                            for index in 1..=3 {
+                                let field_name = format!("field{index}_name");
+                                let field_value = format!("field{index}_value");
+                                preset[&field_name] = json!(option_text(&field_name));
+                                preset[&field_value] = json!(option_text(&field_value));
+                            }
+                            store.set_record("embed_presets", &format!("{guild_id}:{preset_name}"), Some(preset));
+                            saved_as = Some(preset_name);
+                        }
+                    }
                     let mut embeds = Vec::new();
                     if !top.trim().is_empty() { embeds.push(CreateEmbed::new().image(top)); }
                     embeds.push(embed);
                     if !bottom.trim().is_empty() { embeds.push(CreateEmbed::new().image(bottom)); }
                     match target.send_message(http, CreateMessage::new().embeds(embeds)).await {
-                        Ok(_) => format!("Custom embed sent to <#{target}>."),
+                        Ok(_) => match saved_as { Some(name) => format!("Custom embed sent to <#{target}> and saved as preset **{name}**."), None if save_preset => format!("Custom embed sent to <#{target}>, but all automatic preset numbers 1–9999 are already used. Add a preset_name or free a number."), None => format!("Custom embed sent to <#{target}>.") },
                         Err(error) => { warn!(%error, "Could not send custom embed"); "I couldn't send the embed. Check the image URLs and my channel permissions.".into() }
                     }
                 }
+            }
+        }
+        "preset-embed" => {
+            let permitted = command.member.as_ref().and_then(|member| member.permissions).map(|p| p.manage_messages()).unwrap_or(false);
+            if !permitted { "You need Manage Messages permission to use this command.".into() }
+            else {
+                let option_text = |key: &str| command.data.options.iter().find_map(|option| {
+                    if option.name == key { if let CommandDataOptionValue::String(value) = &option.value { Some(value.as_str()) } else { None } } else { None }
+                });
+                let preset_name = option_text("preset_name").unwrap_or("").trim();
+                let key = format!("{guild_id}:{preset_name}");
+                if preset_name.is_empty() { "Provide the name or number of a saved preset.".into() }
+                else if let Some(preset) = store.record("embed_presets", &key) {
+                    let title = option_text("title").or_else(|| preset.get("title").and_then(Value::as_str)).unwrap_or("Mallow Bot");
+                    let description = option_text("description").or_else(|| preset.get("description").and_then(Value::as_str)).unwrap_or("");
+                    let mut embed = CreateEmbed::new().title(title.chars().take(256).collect::<String>())
+                        .description(description.chars().take(4000).collect::<String>())
+                        .colour(serenity::all::Colour::new(preset.get("color").and_then(Value::as_u64).unwrap_or(0x5865F2) as u32));
+                    if let Some(url) = preset.get("url").and_then(Value::as_str) { embed = embed.url(url); }
+                    if let Some(author) = preset.get("author").and_then(Value::as_str) {
+                        let mut builder = serenity::builder::CreateEmbedAuthor::new(author);
+                        if let Some(icon) = preset.get("author_icon").and_then(Value::as_str) { builder = builder.icon_url(icon); }
+                        embed = embed.author(builder);
+                    }
+                    if let Some(footer) = preset.get("footer").and_then(Value::as_str) {
+                        let mut builder = serenity::builder::CreateEmbedFooter::new(footer);
+                        if let Some(icon) = preset.get("footer_icon").and_then(Value::as_str) { builder = builder.icon_url(icon); }
+                        embed = embed.footer(builder);
+                    }
+                    if let Some(url) = preset.get("thumbnail").and_then(Value::as_str) { embed = embed.thumbnail(url); }
+                    if let Some(url) = preset.get("image").and_then(Value::as_str) { embed = embed.image(url); }
+                    if preset.get("timestamp").and_then(Value::as_bool) == Some(true) { embed = embed.timestamp(chrono::Utc::now()); }
+                    for index in 1..=3 {
+                        let field_name = format!("field{index}_name");
+                        let field_value = format!("field{index}_value");
+                        if let (Some(field_name), Some(field_value)) = (preset.get(&field_name).and_then(Value::as_str), preset.get(&field_value).and_then(Value::as_str)) {
+                            embed = embed.field(field_name, field_value, false);
+                        }
+                    }
+                    let target = command.data.options.iter().find_map(|option| {
+                        if option.name == "channel" { if let CommandDataOptionValue::Channel(id) = &option.value { Some(*id) } else { None } } else { None }
+                    }).unwrap_or(command.channel_id);
+                    let top = preset.get("top_banner").and_then(Value::as_str).unwrap_or(EMBED_TOP);
+                    let bottom = preset.get("bottom_banner").and_then(Value::as_str).unwrap_or(EMBED_BOTTOM);
+                    let mut embeds = Vec::new();
+                    if !top.trim().is_empty() { embeds.push(CreateEmbed::new().image(top)); }
+                    embeds.push(embed);
+                    if !bottom.trim().is_empty() { embeds.push(CreateEmbed::new().image(bottom)); }
+                    match target.send_message(http, CreateMessage::new().embeds(embeds)).await {
+                        Ok(_) => format!("Preset **{preset_name}** sent to <#{target}>."),
+                        Err(error) => { warn!(%error, "Could not send preset embed"); "I couldn't send this preset. Check its image URLs and my channel permissions.".into() }
+                    }
+                } else { format!("I couldn't find an embed preset named **{preset_name}** in this server.") }
             }
         }
         "poll" => {
