@@ -22,6 +22,7 @@ use tokio::sync::RwLock;
 
 static STATUS_ROTATION_STARTED: AtomicBool = AtomicBool::new(false);
 static COUNTDOWN_STARTED: AtomicBool = AtomicBool::new(false);
+static GITHUB_UPDATE_WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
 static LAST_DESCRIPTION: AtomicUsize = AtomicUsize::new(usize::MAX);
 static QUEUE_VOTES: OnceLock<StdMutex<HashMap<String, HashMap<u64, bool>>>> = OnceLock::new();
 use serenity::client::Context as DiscordContext;
@@ -95,6 +96,7 @@ pub(crate) fn registered_global_commands() -> Vec<CreateCommand> {
 impl EventHandler for Handler {
     async fn ready(&self, ctx: DiscordContext, ready: Ready) {
         info!(user = %ready.user.name, "Mallow Bot Rust gateway connected");
+        if !GITHUB_UPDATE_WATCHER_STARTED.swap(true, Ordering::SeqCst) { spawn_github_update_watcher(ctx.http.clone(), self.state.community.clone()); }
         if !STATUS_ROTATION_STARTED.swap(true, Ordering::SeqCst) { tasks::spawn_status_rotation(ctx.shard.clone()); }
         if !COUNTDOWN_STARTED.swap(true, Ordering::SeqCst) { halloween::spawn(ctx.http.clone()); }
         self.state.ready.store(true, Ordering::Relaxed);
@@ -464,7 +466,7 @@ impl EventHandler for Handler {
                 } else {
                     config::GuildConfig::default()
                 };
-                if !community::handle(ctx.http.as_ref(), &command, &self.state.community, &self.state.premium, &guild_config, true).await {
+                if !community::handle(ctx.http.as_ref(), ctx.http.clone(), &command, &self.state.community, &self.state.premium, &guild_config, true).await {
                     handle_command(ctx.http.as_ref(), &command, &self.state, &guild_config, true).await;
                 }
             }
@@ -1021,10 +1023,52 @@ async fn http_interaction(
         return (StatusCode::OK, Json(serde_json::json!({"ok":true})));
     }
     let cfg = if let Some(guild) = command.guild_id { state.dashboard.guild_config(guild.get()).await } else { config::GuildConfig::default() };
-    if !community::handle(http.as_ref(), &command, &state.community, &state.premium, &cfg, true).await {
+    if !community::handle(http.as_ref(), http.clone(), &command, &state.community, &state.premium, &cfg, true).await {
         handle_command(http.as_ref(), &command, &state, &cfg, true).await;
     }
     (StatusCode::OK, Json(serde_json::json!({"ok":true})))
+}
+
+fn spawn_github_update_watcher(http: Arc<Http>, store: community::CommunityStore) {
+    tokio::spawn(async move {
+        let client = reqwest::Client::builder()
+            .user_agent("Mallow-Bot-GitHub-Update-Checker")
+            .timeout(std::time::Duration::from_secs(20))
+            .build()
+            .expect("GitHub update client should build");
+        let endpoint = "https://api.github.com/repos/WebsiteDevelopmentStudios/Mallow-Bot/commits/main";
+        loop {
+            match client.get(endpoint).send().await {
+                Ok(response) if response.status().is_success() => match response.json::<serde_json::Value>().await {
+                    Ok(commit) => {
+                        let sha = commit.get("sha").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+                        let message = commit.pointer("/commit/message").and_then(|v| v.as_str()).unwrap_or("A new commit is available.").lines().next().unwrap_or("A new commit is available.").to_string();
+                        let url = commit.get("html_url").and_then(|v| v.as_str()).unwrap_or("https://github.com/WebsiteDevelopmentStudios/Mallow-Bot/commits/main").to_string();
+                        if !sha.is_empty() {
+                            let previous = store.record("github_update_watch", "mallow_bot_main_sha").and_then(|v| v.as_str().map(str::to_owned));
+                            if let Some(previous_sha) = previous {
+                                if previous_sha != sha {
+                                    let dm = serenity::all::UserId::new(1021068313071210498).create_dm_channel(&http).await;
+                                    match dm {
+                                        Ok(channel) => {
+                                            let body = format!("🚀 **A new Mallow-Bot update is available!**\n**Update:** {message}\n**Commit:** `{}`\n{url}", &sha[..sha.len().min(7)]);
+                                            if let Err(error) = channel.say(&http, body).await { warn!(%error, "Could not DM the developer about a Mallow-Bot update"); }
+                                        }
+                                        Err(error) => warn!(%error, "Could not open developer DM for Mallow-Bot update notification"),
+                                    }
+                                }
+                            }
+                            store.set_record("github_update_watch", "mallow_bot_main_sha", Some(json!(sha)));
+                        }
+                    }
+                    Err(error) => warn!(%error, "Could not parse GitHub Mallow-Bot commit response"),
+                },
+                Ok(response) => warn!(status = %response.status(), "GitHub update check returned a non-success status"),
+                Err(error) => warn!(%error, "GitHub update check failed"),
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+        }
+    });
 }
 
 #[tokio::main]
