@@ -13,9 +13,11 @@ This folder contains the standalone MCXboxBroadcast service used by Render.
   - `MCXB_SERVER_ADDRESS=bliss1.atbp.fun`
   - `MCXB_SERVER_PORT=19205`
 
-The service exposes `/health` on Render's assigned `PORT`. Mallow-Bot pings
-that endpoint every five minutes when its `MCXBROADCAST_URL` environment
-variable is set.
+The service exposes `/health` on Render's assigned `PORT`. When
+`MCXBROADCAST_URL` is set, Mallow-Bot pings that endpoint every five minutes
+for 45 minutes, then stops pinging for 15 minutes so Render Free has time to
+spin the service down. This cycle repeats hourly. Set `MCXBROADCAST_URL` to
+the service's base URL (or its full `/health` URL).
 
 ## First login
 
