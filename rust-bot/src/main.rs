@@ -1106,6 +1106,7 @@ async fn main() -> Result<()> {
         .context("Could not create Discord client")?;
 
     tokio::spawn(state.music.clone().run_node());
+    tasks::spawn_mcxboxbroadcast_keepalive();
     info!("Starting Mallow Bot Rust migration runtime");
     client.start().await.context("Discord gateway stopped")?;
     Ok(())
